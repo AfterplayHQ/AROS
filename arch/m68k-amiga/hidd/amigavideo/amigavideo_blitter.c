@@ -134,6 +134,8 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
     BOOL intersect = FALSE;
     BOOL opposite_rows = FALSE;
     LONG srcmod, dstmod;
+    LONG srcstep = 0, dststep = 0;
+    BOOL rowwise;
 
     if (!w || !h)
         return TRUE;
@@ -224,7 +226,26 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
         dstoffset += dstbm->BytesPerRow * (h - 1);
     }
 
-    D(bug("[AmigaVideo:Blitter] %s: shift=%d rev=%d sw=%d dw=%d %04x %04x\n", __func__, shift, reverse, srcwidth, dstwidth, afwm, alwm));
+    /* A blit one word wider than the destination (the source spans one
+     * more word) writes its extra word with D = C. When that is wider than
+     * a destination row, the extra word is a word of the neighbouring row:
+     * descending, the row below's first word, written just before. The
+     * blitter writes D a word late, after its next C read, so the extra
+     * word reads the old value and puts it back over the new one. Every
+     * row but the last one done keeps its old contents (seen with a BitMap
+     * of exactly the copied size, as GFA BASIC's GET uses). Blit such a
+     * rectangle one row at a time: each blit ends before the next reads. */
+    rowwise = h > 1 && width * 2 > dstbm->BytesPerRow;
+    if (rowwise) {
+        srcstep = srcmod + width * 2;
+        dststep = dstmod + width * 2;
+        if (reverse) {
+            srcstep = -srcstep;
+            dststep = -dststep;
+        }
+    }
+
+    D(bug("[AmigaVideo:Blitter] %s: shift=%d rev=%d sw=%d dw=%d %04x %04x rows=%d\n", __func__, shift, reverse, srcwidth, dstwidth, afwm, alwm, rowwise));
 
     OwnBlitter();
     WaitBlit();
@@ -259,6 +280,21 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
            constant would drop bits at each word boundary instead of
            carrying them from the preceding DMA word. */
         custom->bltcon0 = bltcon0b;
+        if (rowwise) {
+            UWORD row;
+
+            for (row = 0; row < h; row++) {
+                if (row) {
+                    WaitBlit();
+                    if (bltcon0b & USEB)
+                        custom->bltbpt = (APTR)(source + srcoffset + row * srcstep);
+                }
+                custom->bltcpt = (APTR)(dstbm->Planes[i] + dstoffset + row * dststep);
+                custom->bltdpt = (APTR)(dstbm->Planes[i] + dstoffset + row * dststep);
+                startblitter(data, width, 1);
+            }
+            continue;
+        }
         custom->bltcpt = (APTR)(dstbm->Planes[i] + dstoffset);
         custom->bltdpt = (APTR)(dstbm->Planes[i] + dstoffset);
         startblitter(data, width, h);
