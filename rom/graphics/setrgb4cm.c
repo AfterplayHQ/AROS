@@ -62,7 +62,9 @@
            unknown - sonic */
         UWORD a = cm->ColorTable[n] & 0xF000;
 
-        cm->ColorTable[n] = a | (r << 8) | (g <<  4) | b;
+        /* Only the low 4 bits of each component count (the original
+           masks them too). */
+        cm->ColorTable[n] = a | ((r & 0xF) << 8) | ((g & 0xF) << 4) | (b & 0xF);
 
         if(cm->Type > COLORMAP_TYPE_V1_2)
             cm->LowColorBits[n] = 0;

@@ -64,9 +64,12 @@
     if(!vp)
         return;
 
-    SetRGB32(vp, n, r * 0x11111111,
-             g * 0x11111111,
-             b * 0x11111111);
+    /* Only the low 4 bits of each component count, as in the
+       original graphics.library, which masks them: programs pass
+       e.g. rgb >> 4 as the green value. */
+    SetRGB32(vp, n, (r & 0xF) * 0x11111111,
+             (g & 0xF) * 0x11111111,
+             (b & 0xF) * 0x11111111);
 
     /************************************************************
     / This is the code that works correctly on the real thing
