@@ -251,15 +251,26 @@ struct cdihData
     /* Port to which we send input to the console device
        from the console device input handler.
 
-       The handoff is asynchronous: one cdihMessage is allocated per
-       forwarded event and the console task frees it after processing.
-       The input handler must never wait for the console task: the task
-       renders (RectFill needs the layer lock), and during an interactive
-       window drag intuition holds LockLayers() across many input events,
-       so a synchronous round-trip deadlocks the whole input chain.
+       The handoff is asynchronous: the handler takes a cdihMessage from
+       freePort (or allocates one when the pool is empty) for each
+       forwarded event, and the console task gives it back after
+       processing. The input handler must never wait for the console task:
+       the task renders (RectFill needs the layer lock), and during an
+       interactive window drag intuition holds LockLayers() across many
+       input events, so a synchronous round-trip deadlocks the whole input
+       chain.
      */
     struct MsgPort *inputPort;
+    /* Pool of preallocated cdihMessages (a PA_IGNORE port, so GetMsg() /
+       PutMsg() keep it consistent between the handler and the task).
+       AllocMem() and FreeMem() for every input event cost the input chain
+       tens of thousands of cycles per event on a 68000. Pool messages have
+       mn_ReplyPort == freePort; messages allocated when the pool was empty
+       have mn_ReplyPort == NULL and are freed. */
+    struct MsgPort *freePort;
 };
+
+#define CDIH_POOLSIZE 16
 
 
 

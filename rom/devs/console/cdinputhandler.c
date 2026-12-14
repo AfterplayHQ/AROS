@@ -67,6 +67,16 @@ static VOID releaseconunit(struct ConsoleBase *ConsoleDevice);
 
     for (ie = events; ie; ie = ie->ie_NextEvent)
     {
+        /* Mouse moves with no button held are of no use to a console: they
+         * are never reported as raw events (see report_raw_event()), and a
+         * text selection ends with the button-up event before them. They
+         * come every frame while the mouse moves, so skip them here rather
+         * than wake the console task for each one. */
+        if (ie->ie_Class == IECLASS_RAWMOUSE
+            && ie->ie_Code == IECODE_NOBUTTON
+            && !(ie->ie_Qualifier & IEQUALIFIER_LEFTBUTTON))
+            continue;
+
         /* A rawkey event ? */
         if ((ie->ie_Class == IECLASS_RAWKEY
                 && !(ie->ie_Code & IECODE_UP_PREFIX))
@@ -94,7 +104,8 @@ static VOID releaseconunit(struct ConsoleBase *ConsoleDevice);
             if (unit)
             {
                 /* Hand the event to the console task asynchronously: one
-                   message per event, freed by the task after processing.
+                   message per event, from the pool (or allocated when the
+                   pool is empty), given back by the task after processing.
                    NEVER wait for the console task here. This handler runs
                    in the input.device task, and the console task renders
                    (RectFill obtains the window's layer lock). During an
@@ -103,8 +114,13 @@ static VOID releaseconunit(struct ConsoleBase *ConsoleDevice);
                    it waits for the layer lock deadlocks all input. Under
                    memory pressure the event is dropped instead. */
                 struct cdihMessage *message =
-                    AllocMem(sizeof(struct cdihMessage),
-                    MEMF_PUBLIC | MEMF_CLEAR);
+                    (struct cdihMessage *)GetMsg(cdihdata->freePort);
+
+                if (message)
+                    message->msg.mn_ReplyPort = cdihdata->freePort;
+                else
+                    message = AllocMem(sizeof(struct cdihMessage),
+                        MEMF_PUBLIC | MEMF_CLEAR);
 
                 D(bug("Event should be passed to unit %p\n", unit));
 
@@ -224,8 +240,27 @@ struct Interrupt *initCDIH(struct ConsoleBase *ConsoleDevice)
     {
         cdihdata = &ConsoleDevice->consIHData;
         cdihdata->inputPort = CreateMsgPort();
-        if (cdihdata->inputPort)
+        cdihdata->freePort = AllocMem(sizeof(struct MsgPort),
+            MEMF_PUBLIC | MEMF_CLEAR);
+        if (cdihdata->inputPort && cdihdata->freePort)
         {
+            struct cdihMessage *message;
+            int i;
+
+            /* The pool: a port nobody is signalled on */
+            cdihdata->freePort->mp_Node.ln_Type = NT_MSGPORT;
+            cdihdata->freePort->mp_Flags = PA_IGNORE;
+            NEWLIST(&cdihdata->freePort->mp_MsgList);
+            for (i = 0; i < CDIH_POOLSIZE; i++)
+            {
+                message = AllocMem(sizeof(struct cdihMessage),
+                    MEMF_PUBLIC | MEMF_CLEAR);
+                if (!message)
+                    break;
+                message->msg.mn_Length = sizeof(struct cdihMessage);
+                PutMsg(cdihdata->freePort, (struct Message *)message);
+            }
+
             /* Initialize Interrupt struct */
             cdihandler->is_Code =
                 (VOID_FUNC) AROS_SLIB_ENTRY(CDInputHandler, Console, 7);
@@ -239,6 +274,10 @@ struct Interrupt *initCDIH(struct ConsoleBase *ConsoleDevice)
 
             ReturnPtr("initCDIH", struct Interrupt *, cdihandler);
         }
+        if (cdihdata->freePort)
+            FreeMem(cdihdata->freePort, sizeof(struct MsgPort));
+        if (cdihdata->inputPort)
+            DeleteMsgPort(cdihdata->inputPort);
         FreeMem(cdihandler, sizeof(struct Interrupt));
     }
     ReturnPtr("initCDIH", struct Interrupt *, NULL);

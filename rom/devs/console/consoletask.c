@@ -446,8 +446,13 @@ VOID consoleTaskEntry(struct ConsoleBase *ConsoleDevice)
                 } /* if (lockconunit(cdihmsg->unit, ConsoleDevice)) */
 
                 /* The input handler sent this asynchronously (it must never
-                   wait for us, see CDInputHandler); we own the message. */
-                FreeMem(cdihmsg, sizeof(struct cdihMessage));
+                   wait for us, see CDInputHandler); we own the message.
+                   Give a pool message back to the pool, free the others. */
+                if (cdihmsg->msg.mn_ReplyPort)
+                    PutMsg(cdihmsg->msg.mn_ReplyPort,
+                        (struct Message *)cdihmsg);
+                else
+                    FreeMem(cdihmsg, sizeof(struct cdihMessage));
             } /* while ((cdihmsg = (struct cdihMessage *)GetMsg(inputport))) */
         } /* if (wakeupsig & inputsig) */
 
