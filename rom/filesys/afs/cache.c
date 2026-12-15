@@ -327,7 +327,7 @@ struct BlockCache *best = NULL;
 static BOOL readAhead(struct AFSBase *afsbase, struct Volume *volume, struct BlockCache *first)
 {
 struct BlockCache *bc;
-ULONG count, i;
+ULONG count, nfree, i;
 char *src;
         if (first->blocknum >= volume->countblocks)
                 return FALSE;
@@ -336,6 +336,19 @@ char *src;
                 count = volume->bulkblocks;
         if (first->blocknum + count > volume->countblocks)
                 count = volume->countblocks - first->blocknum;
+        /* Read ahead only as many blocks as there are free buffers to keep
+         * them in (readAheadSlot() fills free buffers only): when every
+         * buffer holds a block, the extra blocks would be read and dropped,
+         * and on a floppy the larger read can reach into the next track and
+         * cost a whole track read. */
+        nfree = 0;
+        for (bc = volume->blockcache; bc != NULL && nfree + 1 < count; bc = bc->next)
+        {
+                if (bc->blocknum == 0 && (bc->flags & (BCF_USED | BCF_WRITE)) == 0)
+                        nfree++;
+        }
+        if (count > nfree + 1)
+                count = nfree + 1;
         if (count < 2)
                 return FALSE;
         if (readDisk(afsbase, volume, first->blocknum, count, volume->bulkbuffer) != 0)
