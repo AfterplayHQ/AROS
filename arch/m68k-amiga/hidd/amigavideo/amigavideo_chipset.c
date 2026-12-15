@@ -1859,7 +1859,10 @@ static AROS_INTH1(gfx_vblank, struct amigavideo_staticdata*, csd)
 
     /* Classic applications retain and update their DMA streams directly,
      * including chained sprite images. Publish the caller's stream rather
-     * than copying its pixels into the driver's cursor storage. */
+     * than copying its pixels into the driver's cursor storage.
+     * With no sprite reserved and none published there is nothing to do:
+     * skip the walk, which ran on every frame (about 2% of a 68000). */
+    if (GfxBase->SpriteReserved || csd->classic_sprite_mask)
     for (int i = 0; i < 8; i++)
     {
         UBYTE mask = 1 << i;
