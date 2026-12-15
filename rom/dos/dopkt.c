@@ -67,6 +67,16 @@ SIPTR dopacket(SIPTR *res2, struct MsgPort *port, LONG action, SIPTR arg1, SIPTR
     struct Process   *me = (struct Process *)FindTask(NULL);
     struct DosPacket *dp;
     struct MsgPort   *replyPort;
+    /*
+     * The packet lives in this stack frame, as it does on AmigaOS: we wait
+     * for its reply below, so nothing can hold it after we return. An
+     * AllocVec() and FreeVec() per packet cost more than the packet's own
+     * round trip on a 68000 (one-byte Read()s and Write()s are common).
+     * Longword-aligned, for handlers that pass it on as a BPTR.
+     */
+    UBYTE spbuf[sizeof(struct StandardPacket) + 3];
+    struct StandardPacket *sp =
+        (struct StandardPacket *)(((IPTR)spbuf + 3) & ~(IPTR)3);
 
     ASSERT_VALID_PROCESS(me);
 
@@ -94,9 +104,12 @@ SIPTR dopacket(SIPTR *res2, struct MsgPort *port, LONG action, SIPTR arg1, SIPTR
     }
 
     /* First I create a regular dos packet */
-    dp = allocdospacket();
-    if (NULL == dp)
-        return FALSE;
+    sp->sp_Msg.mn_Node.ln_Type = 0;
+    sp->sp_Msg.mn_Node.ln_Pri = 0;
+    sp->sp_Msg.mn_Node.ln_Name = (char *)&sp->sp_Pkt;
+    sp->sp_Msg.mn_Length = 0;
+    sp->sp_Pkt.dp_Link = &sp->sp_Msg;
+    dp = &sp->sp_Pkt;
 
     if (__is_process(me))
         replyPort = &me->pr_MsgPort;
@@ -110,10 +123,7 @@ SIPTR dopacket(SIPTR *res2, struct MsgPort *port, LONG action, SIPTR arg1, SIPTR
         replyPort = CreateMsgPort();
 
         if (NULL == replyPort)
-        {
-            freedospacket(dp);
             return FALSE;
-        }
     }
     
     D(bug("dp=0x%p act=%d port=0x%p reply=0x%p proc=%d 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx '%s'\n",
@@ -146,7 +156,6 @@ SIPTR dopacket(SIPTR *res2, struct MsgPort *port, LONG action, SIPTR arg1, SIPTR
     else
         DeleteMsgPort(replyPort);
 
-    freedospacket(dp);
     return res;
 }
 
