@@ -177,6 +177,9 @@ int main(void) {
 
     asm volatile("\n.asciz \"/* Exec Flags */\"" ::);
     DEFINE(AFF_FPU       , AFF_FPU);
+#ifdef __mc68000
+    DEFINE(AFF_68080     , AFF_68080);
+#endif
     DEFINE(SFF_QuantumClear, (UWORD)~SFF_QuantumOver);
 
     asm volatile("\n.asciz \"/* Exec functions */\"" ::);

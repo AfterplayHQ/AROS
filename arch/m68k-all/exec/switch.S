@@ -71,9 +71,15 @@ m68k_VoluntarySwitch:
          * (ExitIntr returns straight to it) and interrupt code does not use
          * the FPU. If a signal arrived meanwhile (1: below), the saved
          * context is simply not used. The C helper keeps d2-d7/a2-a6 and
-         * clobbers only d0-d1/a0-a1.
+         * clobbers only d0-d1/a0-a1. Without an FPU or AMMX there is
+         * nothing to save: skip the call, as the dispatcher's fast path
+         * skips the restore.
          */
+        move.w  AttnFlags(%a6),%d0
+        and.w   #AFF_FPU+AFF_68080,%d0
+        beq.s   0f
         jsr     m68k_SaveExtraContext
+0:
         move.w  #0x4000,0xdff09a
         move.l  ThisTask(%a6),%a0
         move.b  %d3,%d1
