@@ -15,19 +15,77 @@
 #define DEBUG 0
 #include <aros/debug.h>
 
+/*
+ * a * b as a 48-bit hi:lo, with two 16 x 16 bit products: a 68000 has
+ * mulu.w only, and gcc makes any wider product a library call
+ * (__mulsi3, __muldi3: a timer request paid about 3000 cycles for them)
+ */
+static inline __attribute__((always_inline)) ULONG mulu16(UWORD a, UWORD b)
+{
+        ULONG r = a;
+
+        /* gcc -Os calls __mulsi3 even for a product of two UWORDs */
+        __asm__ ("mulu.w %1,%0" : "+d" (r) : "dmi" (b) : "cc");
+        return r;
+}
+
+static inline __attribute__((always_inline)) void mul32x16(ULONG a, UWORD b, ULONG *hi, ULONG *lo)
+{
+        ULONG l = mulu16((UWORD)a, b);
+        ULONG h = mulu16((UWORD)(a >> 16), b);
+        ULONG r = l + (h << 16);
+
+        *hi = (h >> 16) + (r < l);
+        *lo = r;
+}
+
+/* a / b if the quotient fits in 16 bits (divu.w), else the library call */
+static inline __attribute__((always_inline)) ULONG div32x16(ULONG a, UWORD b)
+{
+        if ((a >> 16) < b) {
+                ULONG q = a;
+                __asm__ ("divu.w %1,%0" : "+d" (q) : "dm" (b) : "cc");
+                return (UWORD)q;
+        }
+        return a / b;
+}
+
 // convert timeval pair to 64-bit e-clock unit or 32-bit vblank
 void convertunits(struct TimerBase *TimerBase, struct timeval *tr, int unit)
 {
         if (unit == UNIT_VBLANK) {
-                ULONG v = tr->tv_secs * TimerBase->tb_vblank_rate;
-                v += tr->tv_micro / TimerBase->tb_vblank_micros;
+                ULONG v, hi;
+
+                /* tv_secs * rate, modulo 2^32 as before */
+                mul32x16(tr->tv_secs, TimerBase->tb_vblank_rate, &hi, &v);
+                v += div32x16(tr->tv_micro, TimerBase->tb_vblank_micros);
                 tr->tv_secs = 0;
                 tr->tv_micro = v;
         } else if (unit == UNIT_MICROHZ) {
-                long long v = (long long)tr->tv_secs * TimerBase->tb_eclock_rate;
-                v += ((long long)tr->tv_micro * TimerBase->tb_micro_eclock_mult) >> 15;
-                tr->tv_secs = v >> 32;
-                tr->tv_micro = v;
+                /*
+                 * tv_secs * tb_eclock_rate + ((tv_micro * tb_micro_eclock_mult) >> 15),
+                 * as 64 bits: the rate has 20 bits, so its product is two
+                 * 32 x 16 bit ones
+                 */
+                ULONG hi, lo, h2, l2, r;
+
+                mul32x16(tr->tv_micro, TimerBase->tb_micro_eclock_mult, &hi, &lo);
+                lo = (lo >> 15) | (hi << 17);
+                hi >>= 15;
+                if (tr->tv_secs) {
+                        ULONG rate = TimerBase->tb_eclock_rate;
+
+                        mul32x16(tr->tv_secs, (UWORD)rate, &h2, &l2);
+                        r = lo + l2;
+                        hi += h2 + (r < lo);
+                        lo = r;
+                        mul32x16(tr->tv_secs, (UWORD)(rate >> 16), &h2, &l2);
+                        r = lo + (l2 << 16);
+                        hi += (h2 << 16) + (l2 >> 16) + (r < lo);
+                        lo = r;
+                }
+                tr->tv_secs = hi;
+                tr->tv_micro = lo;
         }
 }
 
