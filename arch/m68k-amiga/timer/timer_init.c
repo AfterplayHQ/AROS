@@ -11,7 +11,10 @@
     implementation notes:
 
     - CIAA-A: normal timer jobs (microhz/e-clock)
-    - CIAA-B: E-clock counter (can move to CIAB-A or CIAB-B)
+    - CIAA-B: E-clock counter
+    - either moves to a free CIA timer when a program asks for its timer
+      with AddICRVector(), as on AmigaOS 2.0+: 1.x's timer.device used
+      CIAA-B only, so 1.x programs may take CIAA-A, CIAB-A or CIAB-B
     - vblank interrupt used for vblank timer unit
 
     Unit conversions and misuse of tv_sec/tv_usec fields probably looks strange..
@@ -84,24 +87,100 @@ static void set_eclock(struct TimerBase *tb, WORD intbit)
     tb->tb_eclock_res = tb->tb_cia[cia];
 }
 
+static void set_micro(struct TimerBase *tb, WORD timer)
+{
+    WORD cia = timer >> 1;
+    WORD bit = timer & 1;
+    tb->tb_micro_cia = (struct CIA*)(cia ? 0xbfd000 : 0xbfe001);
+    tb->tb_micro_cr = (UBYTE*)tb->tb_micro_cia + (bit ? 0xf00 : 0xe00);
+    tb->tb_micro_lo = (UBYTE*)tb->tb_micro_cia + (bit ? 0x600 : 0x400);
+    tb->tb_micro_hi = tb->tb_micro_lo + 0x100;
+    tb->tb_micro_intbit = bit;
+    tb->tb_micro_res = tb->tb_cia[cia];
+}
+
+/* The first free CIA timer (CIA * 2 + timer), now ours, or -1. Our own
+ * two are skipped: asking for one would call TimerHook() again.
+ */
+static WORD ClaimFreeTimer(struct TimerBase *tb, struct Interrupt *inter)
+{
+    WORD micro = (tb->tb_micro_res == tb->tb_cia[1] ? 2 : 0) + tb->tb_micro_intbit;
+    WORD eclock = (tb->tb_eclock_res == tb->tb_cia[1] ? 2 : 0) + tb->tb_eclock_intbit;
+    WORD cnt;
+
+    for (cnt = 0; cnt < 4; cnt++) {
+        if (cnt == micro || cnt == eclock)
+            continue;
+        if (!AddICRVector(tb->tb_cia[cnt >> 1], cnt & 1, inter))
+            return cnt;
+    }
+    return -1;
+}
+
+/* Move the microhz timer to CIA timer cnt, which we own already.
+ * Disable()d. A running count goes on in the new timer from where the
+ * old one was, so tb_micro_started (the count it was loaded with) stays
+ * right; one that has run out is handled at once.
+ */
+static void MoveMicro(struct TimerBase *tb, WORD cnt)
+{
+    UBYTE hi, lo;
+    BOOL intactive;
+
+    for (;;) {
+        hi = *tb->tb_micro_hi;
+        lo = *tb->tb_micro_lo;
+        if (hi == *tb->tb_micro_hi)
+            break;
+    }
+    intactive = (SetICR(tb->tb_micro_res, 0) & (1 << tb->tb_micro_intbit)) != 0;
+    // stop the old timer; do not touch bit 6 (keyboard handshake)
+    *tb->tb_micro_cr &= 0x40;
+    // its pending interrupt is ours, not the new owner's
+    SetICR(tb->tb_micro_res, 1 << tb->tb_micro_intbit);
+    RemICRVector(tb->tb_micro_res, tb->tb_micro_intbit, &tb->tb_ciaint_timer);
+
+    set_micro(tb, cnt);
+    *tb->tb_micro_cr &= 0x40;
+    *tb->tb_micro_cr |= 0x08; // one-shot
+    SetICR(tb->tb_micro_res, 1 << tb->tb_micro_intbit);
+    if (tb->tb_micro_on) {
+        if (intactive || (hi | lo) == 0) {
+            SetICR(tb->tb_micro_res, 0x80 | (1 << tb->tb_micro_intbit));
+        } else {
+            // the rest of the count (the timer starts at the high byte)
+            *tb->tb_micro_lo = lo;
+            *tb->tb_micro_hi = hi;
+        }
+    }
+    D(bug("microhz timer moved to %d\n", cnt));
+}
+
 static void TimerHook(struct Resource *cia, struct TimerBase *tb, WORD iCRBit)
 {
     WORD cnt;
     BOOL intactive;
     UBYTE hi, lo;
 
-    if (tb->tb_eclock_res != cia || tb->tb_eclock_intbit != iCRBit)
-        return;
     /* We are in Disabled state already
-     * Someone wants to allocate our eclock timer
+     * Someone wants to allocate one of our timers
      * Check if we have any available timers left..
      */
-    D(bug("someone wants our timer %x %d\n", cia, iCRBit));
-    for (cnt = 1; cnt < 4; cnt++) {
-        if (!AddICRVector(tb->tb_cia[cnt >> 1], cnt & 1, &tb->tb_ciaint_eclock))
-            break;
+    if (tb->tb_micro_res == cia && tb->tb_micro_intbit == iCRBit) {
+        D(bug("someone wants our microhz timer %x %d\n", cia, iCRBit));
+        cnt = ClaimFreeTimer(tb, &tb->tb_ciaint_timer);
+        if (cnt < 0) {
+            D(bug("no free timers\n"));
+            return;
+        }
+        MoveMicro(tb, cnt);
+        return;
     }
-    if (cnt >= 4) {
+    if (tb->tb_eclock_res != cia || tb->tb_eclock_intbit != iCRBit)
+        return;
+    D(bug("someone wants our timer %x %d\n", cia, iCRBit));
+    cnt = ClaimFreeTimer(tb, &tb->tb_ciaint_eclock);
+    if (cnt < 0) {
         D(bug("no free timers\n"));
         return;
     }
@@ -211,11 +290,7 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR LIBBASE)
     LIBBASE->tb_eclock_res = LIBBASE->tb_micro_res = LIBBASE->tb_cia[0];
 
     /* CIA-A timer A = microhz */
-    LIBBASE->tb_micro_cia = (struct CIA*)0xbfe001;
-    LIBBASE->tb_micro_cr = (UBYTE*)LIBBASE->tb_micro_cia + 0xe00;
-    LIBBASE->tb_micro_lo = (UBYTE*)LIBBASE->tb_micro_cia + 0x400;
-    LIBBASE->tb_micro_hi = (UBYTE*)LIBBASE->tb_micro_cia + 0x500;
-    LIBBASE->tb_micro_intbit = 0;
+    set_micro (LIBBASE, 0);
 
     inter = &LIBBASE->tb_ciaint_timer;
     inter->is_Node.ln_Pri = 0;
@@ -245,10 +320,10 @@ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR LIBBASE)
         Alert(AT_DeadEnd | AG_NoMemory | AO_CIARsrc);
     start_eclock (LIBBASE, 0xffff);
 
-    /* Emulate AOS 2.0+ feature which moves 2.0+ only E-clock timer out of
-     * the way if some other (Usually 1.x) program assumes CIAA-B is always
-     * free and wants to allocate it. This is m68k AROS hack, there is no
-     * official API.
+    /* Emulate AOS 2.0+ feature which moves timer.device's timers out of
+     * the way if some other (Usually 1.x) program assumes the CIA timer
+     * is free and wants to allocate it: 1.x's timer.device used CIAA-B
+     * only. This is m68k AROS hack, there is no official API.
      */
     fakeinter.is_Code = (APTR)TimerHook;
     fakeinter.is_Data = LIBBASE;
