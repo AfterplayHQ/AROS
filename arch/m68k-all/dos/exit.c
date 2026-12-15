@@ -9,7 +9,9 @@
 
 #include "dos_intern.h"
 
-AROS_UFP2(ULONG, BCPL_Exit,
+/* Not BCPL_Exit: its BCPL entry stores A1 through A2, the global vector of
+ * a BCPL caller, and a C caller's A2 can point anywhere. */
+AROS_UFP2(ULONG, BCPL_Exit_C,
     AROS_UFPA(LONG, returnCode, D1),
     AROS_UFPA(struct DosLibrary *, DOSBase, A6));
 
@@ -19,7 +21,7 @@ AROS_LH1(void, Exit,
 {
     AROS_LIBFUNC_INIT
 
-    AROS_UFC2(ULONG, BCPL_Exit,
+    AROS_UFC2(ULONG, BCPL_Exit_C,
         AROS_UFCA(LONG, returnCode, D1),
         AROS_UFCA(struct DosLibrary *, DOSBase, A6));
 

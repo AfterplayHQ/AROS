@@ -404,6 +404,12 @@ BCPL Entry
     /* FALLTHROUGH to BCPL_Exit */
 
 BCPL Exit            /*  08, void, code */
+    /* dos.library Exit() (exit.c) enters here from C code: there is no
+     * BCPL frame and A2 is not a global vector, so it must not run the
+     * BCPL entry above, which stores A1 at GV_PktWaitFrame(A2).
+     */
+    .globl  BCPL_Exit_C
+BCPL_Exit_C:
     move.l	SysBase,%a6
     sub.l	%a1,%a1
     move.l	%d1,%d2
