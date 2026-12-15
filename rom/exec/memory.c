@@ -437,8 +437,9 @@ static ULONG memAlerts[] =
     AN_FreeTwice                /* MM_OVERLAP */
 };
 
-/* Post the alert for a MemHeader or MemChunk that failed validation */
-static void validateAlert(struct MemHeader *mh, struct MemChunk *mc, struct MemChunk *mcPrev,
+/* Post the alert for a MemHeader or MemChunk that failed validation.
+ * Kept out of line: it is the cold path of the checks inlined below. */
+static void __attribute__((noinline)) validateAlert(struct MemHeader *mh, struct MemChunk *mc, struct MemChunk *mcPrev,
                           UBYTE op, APTR addr, IPTR size,
                           struct TraceLocation *tp, struct ExecBase *SysBase)
 {
@@ -504,9 +505,12 @@ static BOOL validateHeader(struct MemHeader *mh, UBYTE op, APTR addr, IPTR size,
  * 3. mc_Next (if present) must point in between end of this chunk and mh->mh_Upper - MEMCHUNK_TOTAL.
  *    There must be at least MEMHCUNK_TOTAL allocated bytes between free chunks.
  *
- * This function is inlined for speed improvements.
+ * This function is inlined for speed improvements: it runs for every chunk
+ * that an allocation or a free walks past. Out of line, the call (eight
+ * stacked arguments, a frame and saved registers) about doubled the cost
+ * of each step of the walk on a 68000.
  */
-static inline BOOL validateChunk(struct MemChunk *p2, struct MemChunk *p1, struct MemHeader *mh,
+static inline __attribute__((always_inline)) BOOL validateChunk(struct MemChunk *p2, struct MemChunk *p1, struct MemHeader *mh,
                  UBYTE op, APTR addr, IPTR size,
                  struct TraceLocation *tp, struct ExecBase *SysBase)
 {
