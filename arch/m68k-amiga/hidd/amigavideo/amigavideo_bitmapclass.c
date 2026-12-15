@@ -258,7 +258,7 @@ VOID AmigaVideoBM__Root__Set(OOP_Class *cl, OOP_Object *o, struct pRoot_Set *msg
      */
     if (data->disp && !csd->ecs_denise)
     {
-        LONG maxyoffset = ((REZ_Y_MIN + REZ_PAL_LINES - 1 - csd->starty)
+        LONG maxyoffset = ((REZ_Y_MIN + REZ_PAL_LINES - 1 - data->diwstarty)
                            << data->interlace);
 
         if (newyoffset > maxyoffset)

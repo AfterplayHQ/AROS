@@ -1022,11 +1022,11 @@ VOID setspritepos(struct amigavideo_staticdata *csd, WORD x, WORD y, UBYTE res, 
 
     x += xoffset << res;
     x <<= (2 - res); // convert x to shres coordinates
-    x += csd->startx << 2; // sprite origin is not the bitplane fetch offset
+    x += csd->viewx << 2; // sprite origin is not the bitplane fetch offset
  
     if (interlace)
         y >>= 1; // y is always in nonlaced
-    y += csd->starty;
+    y += csd->viewy;
     y += yoffset;
 
     pos = (y << 8) | (x >> 3);
@@ -1053,11 +1053,11 @@ VOID new_setspritepos(struct amigavideo_staticdata *csd, WORD x, WORD y, UBYTE r
 
     x += csd->new_sprite_offset_x[spritenum] << res;
     x <<= (2 - res); // convert x to shres coordinates
-    x += (csd->startx - 1) << 2; // display left edge offset
+    x += (csd->viewx - 1) << 2; // display left edge offset
 
     if (interlace)
         y >>= 1; // y is always in nonlaced
-    y += csd->starty;
+    y += csd->viewy;
     y += csd->new_sprite_offset_y[spritenum];
 
     pos = (y << 8) | (x >> 3);
@@ -2026,6 +2026,8 @@ VOID initcustom(struct amigavideo_staticdata *csd)
 
     csd->startx = STANDARD_VIEW_X;
     csd->starty = STANDARD_VIEW_Y;
+    csd->viewx = csd->startx;
+    csd->viewy = csd->starty;
 
     csd->max_colors = csd->aga ? 256 : 32;
 

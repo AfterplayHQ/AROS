@@ -74,6 +74,10 @@ static void SetColors(UWORD *p, UBYTE first, UBYTE cnt, struct IntuitionBase *In
     {
         ULONG lock = LockIBase(0);
         BOOL  changepointer = FALSE;
+        BOOL  changeview = FALSE;
+        struct Preferences *active = &GetPrivIBase(IntuitionBase)->ActivePreferences;
+        WORD  viewinitx = active->ViewInitX;
+        WORD  viewinity = active->ViewInitY;
 
         if (size > offsetof(struct Preferences, PointerMatrix))
         {
@@ -87,9 +91,24 @@ static void SetColors(UWORD *p, UBYTE first, UBYTE cnt, struct IntuitionBase *In
                 changepointer = TRUE;
         }
 
+        if (size > offsetof(struct Preferences, ViewYOffset))
+        {
+            if (prefbuffer->ViewXOffset != active->ViewXOffset ||
+                prefbuffer->ViewYOffset != active->ViewYOffset)
+                changeview = TRUE;
+        }
+
         CopyMem(prefbuffer,
                 &GetPrivIBase(IntuitionBase)->ActivePreferences,
                 size <= sizeof(struct Preferences) ? size : sizeof(struct Preferences));
+
+        /*
+         * As in AmigaOS, ViewInitX/ViewInitY are Intuition's own: the
+         * caller's values (e.g. those stored in DEVS:system-configuration)
+         * do not replace them.
+         */
+        active->ViewInitX = viewinitx;
+        active->ViewInitY = viewinity;
 
         UnlockIBase(lock);
 
@@ -185,6 +204,10 @@ static void SetColors(UWORD *p, UBYTE first, UBYTE cnt, struct IntuitionBase *In
         }
         if (size > offsetof(struct Preferences, color3))
             SetColors(&GetPrivIBase(IntuitionBase)->ActivePreferences.color0, 0, 4, IntuitionBase);
+
+        /* The View offsets moved: rebuild the display at the new position */
+        if (changeview)
+            RethinkDisplay();
 
         /*
         ** If inform == TRUE then notify all windows that want to know about

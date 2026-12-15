@@ -109,6 +109,9 @@ struct amigavideo_staticdata
 
     WORD                        width_alignment;
     WORD                        startx, starty;
+    /* origin of the View on display (startx/starty plus the View's
+       offsets); sprites are placed from it, as on AmigaOS */
+    WORD                        viewx, viewy;
 
     UWORD                       *copper1;
     UWORD                       *copper1_pt2;

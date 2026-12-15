@@ -118,9 +118,16 @@ void int_RethinkDisplay(struct RethinkDisplayActionMsg *msg,struct IntuitionBase
             modes |= viewport->Modes & LACE;
         }
 
-        /* Reinitialize the view */
-        IntuitionBase->ViewLord.DxOffset = 0; /***/
-        IntuitionBase->ViewLord.DyOffset = 0; /***/
+        /*
+         * Reinitialize the view.  As in AmigaOS, the whole display sits at
+         * the Preferences' ViewXOffset/ViewYOffset (as set by
+         * DEVS:system-configuration).  AROS View offsets are relative to the
+         * standard display position, so these are the offsets themselves.
+         */
+        IntuitionBase->ViewLord.DxOffset =
+            GetPrivIBase(IntuitionBase)->ActivePreferences.ViewXOffset;
+        IntuitionBase->ViewLord.DyOffset =
+            GetPrivIBase(IntuitionBase)->ActivePreferences.ViewYOffset;
         IntuitionBase->ViewLord.Modes = modes;
         screen = IntuitionBase->FirstScreen;
 #ifdef __MORPHOS__

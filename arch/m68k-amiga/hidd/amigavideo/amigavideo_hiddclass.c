@@ -1119,6 +1119,16 @@ static ULONG AmigaVideo_BuildViewPort(struct amigavideo_staticdata *csd,
     struct ViewPort *vp = vpd->vpe->ViewPort;
     struct amigabm_data *bmdata =
         OOP_INST_DATA(OOP_OCLASS(vpd->Bitmap), vpd->Bitmap);
+    /*
+     * The display window starts where Kickstart starts it, at the View's
+     * offset from the standard position (AROS View offsets are relative to
+     * it; Intuition's View takes the Preferences' ViewXOffset/ViewYOffset),
+     * for classic ViewPorts and screens of our own bitmaps alike.  Programs
+     * that drive their own hardware sprites at fixed positions rely on it.
+     * STANDARD_XOFFSET is not a display window offset.
+     */
+    WORD diwstartx = STANDARD_VIEW_X + (view ? view->DxOffset : 0);
+    WORD diwstarty = STANDARD_VIEW_Y + (view ? view->DyOffset : 0);
 
     bmdata->node.ln_Name = (char *)vpd;
 
@@ -1127,15 +1137,8 @@ static ULONG AmigaVideo_BuildViewPort(struct amigavideo_staticdata *csd,
         struct ColorMap *cm = vp->ColorMap;
 
         bmdata->bytesperrow = vp->RasInfo->BitMap->BytesPerRow;
-        /*
-         * The display window starts where Kickstart starts it, at the View's
-         * offset from the standard position: the same place as a screen of
-         * our own bitmaps (csd->startx) and the origin that sprites use.
-         * Programs that drive their own hardware sprites at fixed positions
-         * rely on it.  STANDARD_XOFFSET is not a display window offset.
-         */
-        bmdata->diwstartx = view->DxOffset + STANDARD_VIEW_X;
-        bmdata->diwstarty = view->DyOffset + STANDARD_VIEW_Y;
+        bmdata->diwstartx = diwstartx;
+        bmdata->diwstarty = diwstarty;
 
         /*
          * A classic ViewPort owns its colors in ViewPort->ColorMap.  Seed
@@ -1172,6 +1175,16 @@ static ULONG AmigaVideo_BuildViewPort(struct amigavideo_staticdata *csd,
         }
 
         if (!setmode(csd, bmdata))
+            return MVP_NO_DISPLAY;
+    }
+    else if (bmdata->diwstartx != diwstartx || bmdata->diwstarty != diwstarty)
+    {
+        BOOL xchanged = (bmdata->diwstartx != diwstartx);
+
+        bmdata->diwstartx = diwstartx;
+        bmdata->diwstarty = diwstarty;
+        /* The bitplane fetch start follows the display window across */
+        if (xchanged && !setmode(csd, bmdata))
             return MVP_NO_DISPLAY;
     }
 
@@ -1656,8 +1669,8 @@ void AmigaVideo_ParseCopperlist(struct amigavideo_staticdata *csd, struct amigab
                 case COPPER_WAIT:
                     {
                         D(bug("[AmigaVideo:Hidd] %s:     CWAIT v0x%02x,h0x%02x\n", __func__, copIns->u3.u4.u1.VWaitPos, copIns->u3.u4.u2.HWaitPos);)
-                        UWORD   movey = csd->starty + copIns->u3.u4.u1.VWaitPos + (bmdata->topedge >> bmdata->interlace),
-                                movex = csd->startx + copIns->u3.u4.u2.HWaitPos;
+                        UWORD   movey = bmdata->diwstarty + copIns->u3.u4.u1.VWaitPos + (bmdata->topedge >> bmdata->interlace),
+                                movex = bmdata->diwstartx + copIns->u3.u4.u2.HWaitPos;
 
                         /* If its the end of the user copperlist, or the displayheight of the bitmap,  bail out.. */
                         if (!((copIns->u3.u4.u1.VWaitPos == 10000) && (copIns->u3.u4.u2.HWaitPos == 0xFF)) &&
@@ -1768,6 +1781,28 @@ ULONG AmigaVideoDisplay__Hidd_Display__ShowViewPorts(OOP_Class *cl, OOP_Object *
     csd->compgen++;
     csd->compframe = csd->framecounter;
     Permit();
+
+    /*
+     * Sprites are placed relative to the View on display, as AmigaOS's
+     * MoveSprite() adds the active View's offsets: a View moved by the
+     * Preferences takes the pointer with it.
+     */
+    if (msg->Data && msg->Data->Bitmap)
+    {
+        struct amigabm_data *bmdata =
+            OOP_INST_DATA(OOP_OCLASS(msg->Data->Bitmap), msg->Data->Bitmap);
+
+        if (bmdata->diwstartx != csd->viewx || bmdata->diwstarty != csd->viewy)
+        {
+            int i;
+
+            csd->viewx = bmdata->diwstartx;
+            csd->viewy = bmdata->diwstarty;
+            movesprite(csd, csd->spritex, csd->spritey, -1);
+            for (i = 1; i < 8; i++)
+                movesprite(csd, csd->new_spritex[i], csd->new_spritey[i], i);
+        }
+    }
 
     for (vpd = msg->Data; vpd; vpd = vpd->Next)
     {
