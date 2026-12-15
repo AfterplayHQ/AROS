@@ -1127,8 +1127,14 @@ static ULONG AmigaVideo_BuildViewPort(struct amigavideo_staticdata *csd,
         struct ColorMap *cm = vp->ColorMap;
 
         bmdata->bytesperrow = vp->RasInfo->BitMap->BytesPerRow;
-        bmdata->diwstartx = view->DxOffset +
-                            STANDARD_VIEW_X - STANDARD_XOFFSET;
+        /*
+         * The display window starts where Kickstart starts it, at the View's
+         * offset from the standard position: the same place as a screen of
+         * our own bitmaps (csd->startx) and the origin that sprites use.
+         * Programs that drive their own hardware sprites at fixed positions
+         * rely on it.  STANDARD_XOFFSET is not a display window offset.
+         */
+        bmdata->diwstartx = view->DxOffset + STANDARD_VIEW_X;
         bmdata->diwstarty = view->DyOffset + STANDARD_VIEW_Y;
 
         /*
