@@ -429,22 +429,39 @@ end:
 }
 
 
-static ULONG getmfmlong(UWORD *mfmbuf)
+static inline __attribute__((always_inline)) ULONG getmfmlong(UWORD *mfmbuf)
 {
     return ((ULONG*)mfmbuf)[0] & 0x55555555;
 }
-static ULONG getdecodedlong(UWORD *mfmbuf, UWORD offset)
+static inline __attribute__((always_inline)) ULONG getdecodedlong(UWORD *mfmbuf, UWORD offset)
 {
     ULONG odd = getmfmlong(mfmbuf);
     ULONG even = getmfmlong(mfmbuf + offset);
     return (odd << 1) | even;
 }
-static ULONG getdecodedlongchk(UWORD *mfmbuf, UWORD offset, ULONG *chksum)
+static inline __attribute__((always_inline)) ULONG getdecodedlongchk(UWORD *mfmbuf, UWORD offset, ULONG *chksum)
 {
     ULONG odd = getmfmlong(mfmbuf);
     ULONG even = getmfmlong(mfmbuf + offset);
     *chksum ^= odd ^ even;
     return (odd << 1) | even;
+}
+
+/* XOR of the MFM longs of a sector's data area (n longs, a multiple of
+ * 4). The data checksum is the XOR of the odd and even data longs masked
+ * with 0x55555555, which equals the mask applied once to the XOR of the
+ * raw longs. */
+static ULONG __attribute__((noinline)) xormfmlongs(const ULONG *p, UWORD n)
+{
+    ULONG x = 0;
+
+    do {
+        x ^= *p++;
+        x ^= *p++;
+        x ^= *p++;
+        x ^= *p++;
+    } while (n -= 4);
+    return x & 0x55555555;
 }
 
 /* Decode one sector's 256-word odd stream followed by its 256-word even
@@ -564,10 +581,7 @@ static UBYTE td_decodebuffer_ados(struct TDU *tdu, struct TrackDiskBase *tdb)
             secdata = data + trackoffs * 512;
             mfmdata = raw;
             if (gfxbase != NULL) {
-                for (i = 0; i < 128; i++) {
-                    chksum ^= getmfmlong(raw) ^ getmfmlong(raw + 256);
-                    raw += 2;
-                }
+                chksum ^= xormfmlongs((const ULONG *)raw, 256);
             } else {
                 for (i = 0; i < 128; i++) {
                     dlong = getdecodedlongchk(raw, 256, &chksum);
@@ -597,6 +611,9 @@ static UBYTE td_decodebuffer_ados(struct TDU *tdu, struct TrackDiskBase *tdb)
                 CopyMem(mfmdata, data + trackoffs * 512, 512);
             }
             tdb->td_sectorbits |= 1 << trackoffs;
+            /* Continue the sync search after this sector, not inside its
+             * even data stream. */
+            raw = rawnext;
         }
 end:
         if (blitterowned) {
