@@ -228,6 +228,44 @@ static BOOL krnRomResidentRegister(struct Resident *res, struct RomScanData *sca
 }
 
 /*
+ * The first RTC_MATCHWORD in [ptr, end), or end. On m68k a cmp.w (a0)+ /
+ * dbeq loop: about 18 cycles a word on a 68000, where the C loop took 46,
+ * and the reset scans the whole ROM twice (count, then register).
+ */
+static inline UWORD *krnFindMatchWord(UWORD *ptr, UWORD *end)
+{
+#if defined(__mc68000__)
+    while (ptr < end)
+    {
+        IPTR n = end - ptr;
+        UWORD *chunkend;
+        UWORD cnt;
+
+        if (n > 0x10000)
+            n = 0x10000;
+        chunkend = ptr + n;
+        cnt = (UWORD)(n - 1);
+        __asm__ volatile (
+            "1:  cmp.w   (%0)+,%2\n\t"
+            "    dbeq    %1,1b\n\t"
+            "    bne.s   2f\n\t"
+            "    subq.l  #2,%0\n"
+            "2:"
+            : "+a" (ptr), "+d" (cnt)
+            : "d" ((UWORD)RTC_MATCHWORD)
+            : "cc");
+        if (ptr < chunkend)
+            return ptr;
+    }
+    return end;
+#else
+    while (ptr < end && *ptr != RTC_MATCHWORD)
+        ptr++;
+    return ptr;
+#endif
+}
+
+/*
  * Scan provided regions looking for residents, and call the provided callback for each found.
  * If a param is provided, pass that to the callback, otherwise pass a pointer to the scan pointer.
  */
@@ -257,7 +295,9 @@ static VOID krnScanResidents(UWORD *ranges[], struct RomScanData *scanData, RESS
         do
         {
             /* Is there a Resident module? */
-            if (*ptr == RTC_MATCHWORD)
+            ptr = krnFindMatchWord(ptr, end);
+            if (ptr >= end)
+                break;
             {
                 res = (struct Resident *)ptr;
 
