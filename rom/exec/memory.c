@@ -124,12 +124,14 @@ void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
 {
 }
 
-#define mhac_MemChunkClaimed(a, b)
-#define mhac_IsIndexEmpty(a)                (TRUE)
 #define mhac_ClearIndex(a)
-#define mhac_MemChunkCreated(a, b, c)       { (void)b; }
-#define mhac_GetBetterPrevMemChunk(a, b, c) (a)
-#define mhac_GetCloserPrevMemChunk(a, b, c) (a)
+#define mhac_Class(a, b)                    (-1)
+#define mhac_ClassSize(a)                   (0)
+#define mhac_Entry(a, b)                    (NULL)
+#define mhac_Raise(a, b, c)
+#define mhac_Replace(a, b, c, d)            ((void)(c))
+#define mhac_Grown(a, b, c, d)              ((void)(c), (void)(d))
+#define mhac_Below(a, b)                    (NULL)
 #define mhac_PoolMemHeaderGetCtx(a)         (NULL)
 #define mhac_PoolMemHeaderGetPool(a)        (a->mh_Node.ln_Name)
 
@@ -137,18 +139,36 @@ void mhac_ClearSysCtx(struct MemHeader * mh, struct ExecBase * SysBase)
 /* Allocator optimization support */
 
 /*
- * The array contains pointers to chunk previous to first chunk of at least size N
+ * The allocator index lets the free-list walks skip chunks that are too small.
  *
- * N = 1 << (FIRSTPOTBIT + (i * POTSTEP)), where i is index in array
- * first is defined as MemChunk with lowest address
+ * Index class i stands for chunks of at least mhac_ClassSize(i) =
+ * FIRSTPOT << (i * POTSTEP) bytes; the last class also takes every larger
+ * size. mhac_PrevChunks[i] is either NULL, which stands for the list head
+ * (&mh->mh_First), or a chunk in the free list. The index keeps two rules:
  *
- * Each chunk in array locates the place where search should start, not necesarly
- * where allocation should happen.
+ * 1. No free chunk at or below mhac_PrevChunks[i] has mhac_ClassSize(i)
+ *    bytes or more. A walk for a request of at least that size can start
+ *    after the entry and finds the same chunk as a walk from the list head:
+ *    allocations are first fit (last fit with MEMF_REVERSE), exactly as
+ *    without the index, and an allocation that fails from the entry fails
+ *    from the head as well.
+ * 2. Entries do not decrease with the class (NULL is the lowest address).
+ *    The entries that equal a given chunk, or that lie at or above an
+ *    address, are then a run of neighbouring classes, so the updates below
+ *    stop at the end of that run instead of visiting every class.
  *
- * If chunk is taken from MemHeader and is present in the index, it must be removed
- * from index.
+ * Moving an entry down to a lower chunk (or to NULL) keeps rule 1, and an
+ * entry that keeps rule 1 for class i keeps it for every higher class.
+ * A chunk that leaves the list is replaced in the index by a chunk below it,
+ * or by the chunk that takes its place while that one stays small enough
+ * for the classes concerned. A chunk that grows, or is added, pulls back
+ * below itself the entries of the classes it now serves. The allocation
+ * walk moves the entry of its class up again, to the chunk before the first
+ * chunk of the class.
  *
- * If chunk is returned to MemHeader it may be registered with index.
+ * Only free-list changes made through stdAlloc() and stdDealloc() with the
+ * same context keep the index right; any other change must clear it
+ * (mhac_ClearIndex(), as AllocAbs() does).
  */
 
 #define FIRSTPOTBIT             (5)
@@ -169,19 +189,6 @@ struct MemHeaderAllocatorCtx
 ULONG mhac_GetCtxSize()
 {
     return (AROS_ROUNDUP2(sizeof(struct MemHeaderAllocatorCtx), MEMCHUNK_TOTAL));
-}
-
-static BOOL mhac_IsIndexEmpty(struct MemHeaderAllocatorCtx * mhac)
-{
-    LONG i;
-    if (!mhac)
-        return TRUE;
-
-    for (i = 0; i < mhac->mhac_IndexSize; i++)
-        if (mhac->mhac_PrevChunks[i] != NULL)
-            return FALSE;
-
-    return TRUE;
 }
 
 static void mhac_ClearIndex(struct MemHeaderAllocatorCtx * mhac)
@@ -292,116 +299,147 @@ struct MemHeaderAllocatorCtx * mhac_GetSysCtx(struct MemHeader * mh, struct Exec
     return mhac;
 }
 
-static void mhac_MemChunkClaimed(struct MemChunk * mc, struct MemHeaderAllocatorCtx * mhac)
+/* Smallest chunk size of index class i */
+#define mhac_ClassSize(i)       ((IPTR)FIRSTPOT << ((i) * POTSTEP))
+
+/*
+ * The helpers below are small and run on every AllocMem() and FreeMem():
+ * they are inlined, as a call (stacked arguments, saved registers) costs
+ * about as much as their work on a 68000.
+ */
+#define MHAC_INLINE static inline __attribute__((always_inline))
+
+/* Index class of a size (the highest class whose size it reaches), -1 if
+ * the size is below every class or there is no index. */
+MHAC_INLINE LONG mhac_Class(IPTR size, struct MemHeaderAllocatorCtx * mhac)
+{
+    LONG i, last;
+    IPTR s;
+
+    if (!mhac || size < FIRSTPOT)
+        return -1;
+
+    last = (LONG)mhac->mhac_IndexSize - 1;
+    if (last < 0)
+        return -1;
+    /* Large chunks (the rest of a region) are common: test the top first */
+    if (size >= mhac_ClassSize(last))
+        return last;
+
+    /* floor(log2(size / FIRSTPOT)) by a binary search with constant compares
+     * (a loop that shifts the class size each step is slow on a 68000) */
+    s = size >> FIRSTPOTBIT;
+    i = 0;
+    if (s >= ((IPTR)1 << 16)) { s >>= 16; i += 16; }
+    if (s >= ((IPTR)1 << 8))  { s >>= 8;  i += 8; }
+    if (s >= ((IPTR)1 << 4))  { s >>= 4;  i += 4; }
+    if (s >= ((IPTR)1 << 2))  { s >>= 2;  i += 2; }
+    if (s >= ((IPTR)1 << 1))  i += 1;
+    i /= POTSTEP;
+
+    return (i < last) ? i : last;
+}
+
+/* Where a walk for class i may start: NULL for the list head */
+#define mhac_Entry(mhac, i)     ((mhac)->mhac_PrevChunks[i])
+
+/* Set class i's entry to mc (at or above the current entry, which keeps
+ * rule 1 for class i), and raise the higher classes' entries that are
+ * lower, which keeps rule 2 (rule 1 for class i holds for them too). */
+MHAC_INLINE void mhac_Raise(struct MemHeaderAllocatorCtx * mhac, LONG i, struct MemChunk * mc)
+{
+    LONG last = (LONG)mhac->mhac_IndexSize;
+
+    mhac->mhac_PrevChunks[i] = mc;
+    while (++i < last && (IPTR)mhac->mhac_PrevChunks[i] < (IPTR)mc)
+        mhac->mhac_PrevChunks[i] = mc;
+}
+
+/*
+ * Chunk mc (oldsize bytes) leaves the list. Its entries move to repl: the
+ * chunk before it (NULL for the head), or the chunk that now holds the rest
+ * of it, which is smaller than mc. By rule 1 only classes above mc's own
+ * have entries at mc.
+ */
+MHAC_INLINE void mhac_Replace(struct MemHeaderAllocatorCtx * mhac, struct MemChunk * mc,
+        struct MemChunk * repl, IPTR oldsize)
+{
+    LONG i, last;
+
+    if (!mhac || mhac->mhac_IndexSize == 0)
+        return;
+
+    last = (LONG)mhac->mhac_IndexSize - 1;
+    if ((IPTR)mhac->mhac_PrevChunks[last] < (IPTR)mc)
+        return; /* Rule 2: no entry reaches mc */
+
+    for (i = mhac_Class(oldsize, mhac) + 1; i <= last; i++)
+    {
+        if (mhac->mhac_PrevChunks[i] == mc)
+            mhac->mhac_PrevChunks[i] = repl;
+        else if ((IPTR)mhac->mhac_PrevChunks[i] > (IPTR)mc)
+            break;
+    }
+}
+
+/*
+ * Free chunk mc was added or has grown. prev is the chunk before it (NULL for
+ * the head), or (APTR)-1 if the caller does not know it. If mc absorbed the
+ * chunk that followed it, gone is that chunk, else NULL.
+ *
+ * The classes up to mc's own may no longer have an entry at or above mc.
+ * Those move to prev: every chunk up to prev is unchanged and was below the
+ * old entry. If prev is unknown, they move to the highest entry below mc,
+ * which keeps rule 1 for its own class and so for theirs. The entries at
+ * gone (by rule 1 in classes above mc's own) move to mc, which is still
+ * below their size.
+ */
+MHAC_INLINE void mhac_Grown(struct MemHeaderAllocatorCtx * mhac, struct MemChunk * mc,
+        struct MemChunk * prev, struct MemChunk * gone)
+{
+    LONG c, i, last;
+
+    if (!mhac || mhac->mhac_IndexSize == 0)
+        return;
+
+    last = (LONG)mhac->mhac_IndexSize - 1;
+    c = mhac_Class(mc->mc_Bytes, mhac);
+
+    for (i = c; i >= 0 && (IPTR)mhac->mhac_PrevChunks[i] >= (IPTR)mc; i--)
+        ;
+    if (i < c)
+    {
+        if (prev == (struct MemChunk *)-1)
+            prev = (i >= 0) ? mhac->mhac_PrevChunks[i] : NULL;
+        while (++i <= c)
+            mhac->mhac_PrevChunks[i] = prev;
+    }
+
+    if (gone)
+    {
+        for (i = c + 1; i <= last; i++)
+        {
+            if (mhac->mhac_PrevChunks[i] == gone)
+                mhac->mhac_PrevChunks[i] = mc;
+            else if ((IPTR)mhac->mhac_PrevChunks[i] > (IPTR)gone)
+                break;
+        }
+    }
+}
+
+/* The highest entry below addr (a free chunk), or NULL */
+MHAC_INLINE struct MemChunk * mhac_Below(struct MemHeaderAllocatorCtx * mhac, APTR addr)
 {
     LONG i;
 
     if (!mhac)
-        return;
+        return NULL;
 
-    for (i = 0; i < mhac->mhac_IndexSize; i++)
-    {
-        if (mhac->mhac_PrevChunks[i] != NULL &&
-                (mhac->mhac_PrevChunks[i] == mc || mhac->mhac_PrevChunks[i]->mc_Next == mc))
-        {
-            mhac->mhac_PrevChunks[i] = NULL;
-        }
-    }
-}
+    for (i = (LONG)mhac->mhac_IndexSize - 1; i >= 0; i--)
+        if ((IPTR)mhac->mhac_PrevChunks[i] < (IPTR)addr)
+            return mhac->mhac_PrevChunks[i];
 
-static LONG mhac_CalcIndex(LONG size, ULONG indexsize)
-{
-    LONG r = 0;
-    size >>= FIRSTPOTBIT;
-    while (size >>= 1)
-        r++;
-
-    if (r > indexsize - 1) r = indexsize - 1;
-
-    return r;
-}
-
-static void mhac_MemChunkCreated(struct MemChunk * mc, struct MemChunk *mcprev, struct MemHeaderAllocatorCtx * mhac)
-{
-    LONG i, v = FIRSTPOT;
-
-    if (mc->mc_Bytes < FIRSTPOT) /* Allocation too small for index */
-        return;
-
-    if (!mhac)
-        return;
-
-    for (i = 0; i < mhac->mhac_IndexSize; i++, v = v << POTSTEP)
-    {
-        if (mc->mc_Bytes < v)
-            break; /* Chunk smaller than index at i. Stop */
-
-        /* If no chunk in index or given passed chunk has lower address than chunk in index */
-        if (mhac->mhac_PrevChunks[i] == NULL ||
-                (mhac->mhac_PrevChunks[i] != NULL && mhac->mhac_PrevChunks[i]->mc_Next > mc))
-        {
-            mhac->mhac_PrevChunks[i] = mcprev;
-        }
-    }
-}
-
-/* General idea:
- *      Function returned pointer to chunk that is prev to chunk that will allow
- *      to locate faster chunk big enough for allocation. Function never returns NULL.
- * Current implementation:
- *      Function returns pointer to chunk that is prev to first biggest chunk,
- *      not bigger than requested size
- */
-static struct MemChunk * mhac_GetBetterPrevMemChunk(struct MemChunk * prev, IPTR size, struct MemHeaderAllocatorCtx * mhac)
-{
-    struct MemChunk * _return = prev;
-
-    if (size < FIRSTPOT)
-        return _return; /* Allocation too small for index */
-
-    if (mhac)
-    {
-        LONG i;
-        LONG ii = mhac_CalcIndex(size, mhac->mhac_IndexSize);
-
-        if (mhac->mhac_PrevChunks[ii] != NULL)
-            _return = mhac->mhac_PrevChunks[ii];
-        else
-        {
-            for (i = ii - 1; i >= 0; i--)
-            {
-                if (mhac->mhac_PrevChunks[i] != NULL)
-                {
-                    _return = mhac->mhac_PrevChunks[i];
-                    break;
-                }
-            }
-        }
-    }
-
-    return _return;
-}
-
-static struct MemChunk * mhac_GetCloserPrevMemChunk(struct MemChunk * prev, APTR addr, struct MemHeaderAllocatorCtx * mhac)
-{
-    struct MemChunk * _return = prev;
-
-    if (mhac)
-    {
-        LONG i;
-
-        for (i = 0; i < mhac->mhac_IndexSize; i++)
-        {
-            if (mhac->mhac_PrevChunks[i] != NULL &&
-                    (APTR)mhac->mhac_PrevChunks[i]->mc_Next < addr &&
-                    mhac->mhac_PrevChunks[i]->mc_Next > _return->mc_Next)
-            {
-                _return = mhac->mhac_PrevChunks[i];
-            }
-        }
-    }
-
-    return _return;
+    return NULL;
 }
 
 /*
@@ -611,8 +649,10 @@ APTR stdAlloc(struct MemHeader *mh, struct MemHeaderAllocatorCtx *mhac, IPTR siz
     else
     {
         /* First round byteSize up to a multiple of MEMCHUNK_TOTAL */
-        IPTR byteSize;
+        IPTR byteSize, need;
         struct MemChunk *mc=NULL, *p1, *p2;
+        struct MemChunk *head = (struct MemChunk *)&mh->mh_First;
+        LONG ci;
 
         if (!size || size > (IPTR)-1 - (MEMCHUNK_TOTAL - 1))
             return NULL;
@@ -620,7 +660,6 @@ APTR stdAlloc(struct MemHeader *mh, struct MemHeaderAllocatorCtx *mhac, IPTR siz
 
         lockMemHeader(mh, SysBase);
 
-retry_alloc:
         /* Validate MemHeader before doing anything. */
         if (!validateHeader(mh, MM_ALLOC, NULL, size, tp, SysBase))
         {
@@ -640,8 +679,20 @@ retry_alloc:
          * The free memory list is only single linked, i.e. to remove
          * elements from the list I need the node's predecessor. For the
          * first element I can use mh->mh_First instead of a real predecessor.
+         *
+         * With an index, the walk starts after the entry of the request's
+         * class (no chunk up to it is large enough), and first looks for the
+         * first chunk of that class, the new start for the class.
          */
-        p1 = mhac_GetBetterPrevMemChunk((struct MemChunk *)&mh->mh_First, size, mhac);
+        p1 = head;
+        need = byteSize;
+        ci = mhac_Class(byteSize, mhac);
+        if (ci >= 0)
+        {
+            if (mhac_Entry(mhac, ci))
+                p1 = mhac_Entry(mhac, ci);
+            need = mhac_ClassSize(ci);
+        }
         p2 = p1->mc_Next;
 
         /*
@@ -660,21 +711,36 @@ retry_alloc:
             }
 
             /* Check if the current block is large enough */
-            if (p2->mc_Bytes>=byteSize)
+            if (p2->mc_Bytes>=need)
             {
-                /* It is. */
-                mc = p1;
+                if (ci >= 0)
+                {
+                    /* The first chunk of the request's class */
+                    mhac_Raise(mhac, ci, (p1 == head) ? NULL : p1);
+                    ci = -1;
+                    need = byteSize;
+                }
+                if (p2->mc_Bytes>=need)
+                {
+                    /* It is. */
+                    mc = p1;
 
-                /* Use this one if MEMF_REVERSE is not set.*/
-                if (!(requirements & MEMF_REVERSE))
-                    break;
-                /* Else continue - there may be more to come. */
+                    /* Use this one if MEMF_REVERSE is not set.*/
+                    if (!(requirements & MEMF_REVERSE))
+                        break;
+                    /* Else continue - there may be more to come. */
+                }
             }
 
             /* Go to next block */
             p1 = p2;
             p2 = p1->mc_Next;
         }
+
+        /* No chunk of the class after the entry: the last chunk is the
+         * class's new start */
+        if (ci >= 0)
+            mhac_Raise(mhac, ci, (p1 == head) ? NULL : p1);
 
         /* Something found? */
         if (mc != NULL)
@@ -683,7 +749,19 @@ retry_alloc:
             p1 = mc;
             p2 = p1->mc_Next;
 
-            mhac_MemChunkClaimed(p2, mhac);
+            /* Index entries at p2 move to the chunk before it, or to the
+             * rest of p2, which takes its place and is smaller. With
+             * MEMF_REVERSE the rest stays at p2: nothing to update. */
+            {
+                struct MemChunk *repl = p2;
+
+                if ((p2->mc_Bytes & ~(MEMCHUNK_TOTAL - 1)) == byteSize)
+                    repl = (p1 == head) ? NULL : p1;
+                else if (!(requirements & MEMF_REVERSE))
+                    repl = (struct MemChunk *)((UBYTE *)p2 + byteSize);
+                if (repl != p2)
+                    mhac_Replace(mhac, p2, repl, p2->mc_Bytes);
+            }
 
             /* An unusable tail is still included in mh_Free, but must not
              * become a MemChunk smaller than its own header. Deallocate
@@ -697,8 +775,6 @@ retry_alloc:
             }
             else
             {
-                struct MemChunk * pp = p1;
-
                 if (requirements & MEMF_REVERSE)
                 {
                     /* Return the last bytes. */
@@ -718,8 +794,6 @@ retry_alloc:
                 p1->mc_Bytes = p2->mc_Bytes - byteSize;
                 if (requirements & MEMF_REVERSE)
                     p1->mc_Bytes &= ~(MEMCHUNK_TOTAL - 1);
-
-                mhac_MemChunkCreated(p1, pp, mhac);
             }
 
             mh->mh_Free -= byteSize;
@@ -727,19 +801,6 @@ retry_alloc:
             /* Clear the block if requested */
             if (requirements & MEMF_CLEAR)
                 memset(mc, 0, byteSize);
-        }
-        else
-        {
-            if (!mhac_IsIndexEmpty(mhac))
-            {
-                /*
-                 * Since chunks created during deallocation are not returned to index,
-                 * retry with cleared index. Loop instead of recursing so we keep
-                 * holding mh_SpinLock across the retry (the index is per-mh state).
-                 */
-                mhac_ClearIndex(mhac);
-                goto retry_alloc;
-            }
         }
 
 stdalloc_done:
@@ -773,7 +834,7 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
 {
     APTR memoryBlock;
     IPTR byteSize;
-    struct MemChunk *p1, *p2, *p3;
+    struct MemChunk *p0, *p1, *p2, *p3, *gone;
     UBYTE *p4;
 
     if ((freeList->mh_Node.ln_Type == NT_MEMORY) && IsManagedMem(freeList))
@@ -855,12 +916,17 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
             goto stddealloc_done;
         }
 
-        /* Find closer chunk */
-        p1=mhac_GetCloserPrevMemChunk(p1, addr, mhac);
+        /* Start from the highest index entry below the block, if any. Its
+         * predecessor (p0) is then unknown. */
+        p0 = (struct MemChunk *)-1;
+        p2 = mhac_Below(mhac, p3);
+        if (p2)
+            p1 = p2;
         p2=p1->mc_Next;
 
-        /* Follow the list to find a place where to insert our memory. */
-        do
+        /* Follow the list to find a place where to insert our memory.
+         * Started from an entry, the list may end right after it. */
+        while (p2 != NULL)
         {
             if (!validateChunk(p2, p1, freeList, MM_FREE, addr, size, tp, SysBase))
                 goto stddealloc_done;
@@ -883,11 +949,12 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
                 break;
             }
             /* goto next block */
+            p0 = (p1 == (struct MemChunk *)&freeList->mh_First) ? NULL : p1;
             p1 = p2;
             p2 = p2->mc_Next;
 
             /* If the loop ends with p2 zero add it at the end. */
-        } while (p2 != NULL);
+        }
 
         /* If there was a previous block merge with it. */
         if (p1 != (struct MemChunk *)&freeList->mh_First)
@@ -903,12 +970,7 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
             /* Merge if possible */
             if ((UBYTE *)p1 + p1->mc_Bytes == (UBYTE *)p3)
             {
-                mhac_MemChunkClaimed(p1, mhac);
                 p3 = p1;
-                /*
-                 * Note: this case does not lead to mhac_MemChunkCreated, because
-                 * we don't have chunk prev to p1
-                 */
             }
             else
             {
@@ -931,13 +993,14 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
             p1->mc_Next = p3;
 
         /* Try to merge with next block (if there is one ;-) ). */
+        gone = NULL;
         if (p4 == (UBYTE *)p2 && p2 != NULL)
         {
             /*
                Overlap checking already done. Doing it here after
                the list potentially changed would be a bad idea.
             */
-            mhac_MemChunkClaimed(p2, mhac);
+            gone = p2;
             p4 += p2->mc_Bytes;
             p2 = p2->mc_Next;
         }
@@ -945,7 +1008,9 @@ void stdDealloc(struct MemHeader *freeList, struct MemHeaderAllocatorCtx *mhac, 
         p3->mc_Next = p2;
         p3->mc_Bytes = p4 - (UBYTE *)p3;
         freeList->mh_Free += byteSize;
-        if (p1->mc_Next==p3) mhac_MemChunkCreated(p3, p1, mhac);
+        /* p3 is new, or p1 grown (then its predecessor is p0) */
+        mhac_Grown(mhac, p3, (p3 == p1) ? p0 :
+                (p1 == (struct MemChunk *)&freeList->mh_First) ? NULL : p1, gone);
 
 stddealloc_done:
         unlockMemHeader(freeList, SysBase);
