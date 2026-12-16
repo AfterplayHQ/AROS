@@ -15,3 +15,9 @@ LONG internal_PlanarBlit(struct BitMap *src, struct BitMap *dst,
 {
     return -1;
 }
+
+ULONG internal_TextTemplate(UBYTE *raster, ULONG bpr, CONST_STRPTR text,
+    ULONG len, struct TextFont *tf, WORD *px, ULONG rows, LONG txspacing)
+{
+    return 0;
+}

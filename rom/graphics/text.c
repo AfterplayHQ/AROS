@@ -329,8 +329,8 @@ void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
                 x += batch * 8;
             }
         }
-        else while(len--) {
-            UBYTE c = *text++;
+        else while(len) {
+            UBYTE c;
             ULONG idx;
             ULONG charloc;
             UWORD glyphwidth, glyphpos, bold;
@@ -338,6 +338,24 @@ void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
             UBYTE *dst;
             ULONG srcmask;
             ULONG dstmask;
+
+            /* A run of glyphs up to 8 pixels wide without bold or italic
+               goes to the port's own code where it has some: it returns
+               how many characters it did (0 on other ports), and leaves a
+               wider glyph to the loop below. */
+            if (!is_bold && !is_italic) {
+                WORD px = x;
+                ULONG done = internal_TextTemplate(raster, raswidth_bpr, text, len,
+                                                   tf, &px, rasheight, rp->TxSpacing);
+
+                x = px;
+                text += done;
+                len -= done;
+                if (!len)
+                    break;
+            }
+            len--;
+            c = *text++;
 
             if(c < tf->tf_LoChar || c > tf->tf_HiChar) {
                 idx = NUMCHARS(tf) - 1;

@@ -141,6 +141,15 @@ BOOL internal_TryRawBlit(struct gfxdisplay_data *driver,
 LONG internal_PlanarBlit(struct BitMap *src, struct BitMap *dst,
     LONG sx, LONG sy, LONG width, LONG height, LONG dx, LONG dy,
     ULONG minterm, ULONG mask, struct GfxBase *GfxBase);
+/*
+ * Text()'s template for a run of glyphs up to 8 pixels wide without bold
+ * or italic, in the port's own code: ORs them into the cleared raster as
+ * BltTemplateBasedText() does and returns how many characters it did
+ * (*px = the pen), stopping at a wider glyph or a negative pen. 0 where a
+ * port has none.
+ */
+ULONG internal_TextTemplate(UBYTE *raster, ULONG bpr, CONST_STRPTR text,
+    ULONG len, struct TextFont *tf, WORD *px, ULONG rows, LONG txspacing);
 
 #define DIH(x) ((struct DisplayInfoHandle *)x)
 
