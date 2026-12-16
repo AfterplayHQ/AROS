@@ -166,6 +166,14 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
 
     if (!w || !h)
         return TRUE;
+    /* Two different chip RAM BitMaps of a size BLTSIZE takes, the common
+       case (games blit small rectangles hundreds of times a frame): done
+       by the 68000 version of the code below, which returns -1 for
+       anything else. */
+    if (srcbm != dstbm && copy_minterm[mode] != 0xff && USE_BLITTER &&
+        blit_copybox_fast(srcbm, dstbm, srcx, srcy, w, h, dstx, dsty,
+                          copy_minterm[mode], mask, GfxBase) >= 0)
+        return TRUE;
     if (dstx < 0 || dsty < 0)
         return FALSE;
     srcx2 = srcx + w - 1;

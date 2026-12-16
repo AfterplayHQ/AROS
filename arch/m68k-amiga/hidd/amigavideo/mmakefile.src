@@ -9,6 +9,9 @@ AMIGAVIDEO_C_SOURCES := \
             amigavideo_compositorclass \
             amigavideo_bitmapclass
 
+AMIGAVIDEO_ASM_SOURCES := \
+            amigavideo_blitfast
+
 USER_CPPFLAGS += \
                -D__OOP_NOATTRBASES__ \
                -D__OOP_NOMETHODBASES__ \
@@ -22,7 +25,7 @@ OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
 
 %build_module mmake=kernel-amiga-m68k-amigavideo \
     modname=amigavideo modtype=hidd \
-    files="$(AMIGAVIDEO_C_SOURCES)" uselibs="hiddstubs"
+    files="$(AMIGAVIDEO_C_SOURCES)" asmfiles="$(AMIGAVIDEO_ASM_SOURCES)" uselibs="hiddstubs"
 
 INCLUDE_FILES    := $(call WILDCARD, include/*.h)
 %copy_includes path=hidd dir=include

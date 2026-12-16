@@ -8,3 +8,10 @@ BOOL internal_TryRawBlit(struct gfxdisplay_data *driver,
 {
     return FALSE;
 }
+
+LONG internal_PlanarBlit(struct BitMap *src, struct BitMap *dst,
+    LONG sx, LONG sy, LONG width, LONG height, LONG dx, LONG dy,
+    ULONG minterm, ULONG mask, struct GfxBase *GfxBase)
+{
+    return -1;
+}

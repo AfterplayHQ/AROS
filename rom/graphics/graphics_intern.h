@@ -132,6 +132,15 @@ struct DisplayInfoHandle {
 BOOL internal_TryRawBlit(struct gfxdisplay_data *driver,
     struct BitMap *src, struct BitMap *dst, WORD sx, WORD sy, WORD dx, WORD dy,
     WORD width, WORD height, ULONG minterm, UBYTE mask, struct GfxBase *GfxBase);
+/*
+ * BltBitMap() of two different plain planar BitMaps with the chipset's
+ * blitter when the display driver is a native planar one: returns the
+ * number of planes written, or -1 if it does not take this blit (then
+ * nothing has been done). minterm is the BLTCON0 minterm byte.
+ */
+LONG internal_PlanarBlit(struct BitMap *src, struct BitMap *dst,
+    LONG sx, LONG sy, LONG width, LONG height, LONG dx, LONG dy,
+    ULONG minterm, ULONG mask, struct GfxBase *GfxBase);
 
 #define DIH(x) ((struct DisplayInfoHandle *)x)
 

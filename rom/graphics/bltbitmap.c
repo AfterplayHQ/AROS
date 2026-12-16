@@ -258,6 +258,23 @@ static inline ULONG bitmap_depth(struct BitMap *bitmap)
          * selected, writable planes as the software path below, including
          * when the driver consumes them without temporary HIDD wrappers. */
         if (planar) {
+            /* The common case on a native chipset (games make hundreds of
+             * small blits a frame): two different chip RAM BitMaps, straight
+             * to the blitter. The same blit as the driver's raw path below,
+             * which takes everything else; the modes that ignore the source
+             * (minterms 0x00, 0x50, 0xF0) stay with it too. */
+            UBYTE mt = minterm & 0xF0;
+
+            if (planar_driver && srcBitMap != destBitMap &&
+                    (planar_driver->display_flags & (DF_ExternalPlanar | DF_SoftCursor)) == DF_ExternalPlanar &&
+                    mt != 0x00 && mt != 0x50 && mt != 0xF0) {
+                LONG done = internal_PlanarBlit(srcBitMap, destBitMap,
+                    xSrc, ySrc, xSize, ySize, xDest, yDest, mt | 0x0A, mask, GfxBase);
+
+                if (done >= 0)
+                    return done;
+            }
+
             planar_planes = count_planar_planes(destBitMap, depth, mask);
             if (!planar_planes)
                 return 0;
