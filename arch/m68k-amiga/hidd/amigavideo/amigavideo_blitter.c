@@ -31,28 +31,47 @@
 #define USEC   0x0200
 #define USED   0x0100
 
-// Safety check for fast ram bitmaps
+/* Safety check for fast ram bitmaps: every plane the blitter would touch
+ * must be in Chip RAM. NULL and -1 planes are constants, not memory.
+ * Called for each blit (a game drawing 1-pixel columns makes hundreds
+ * a frame), so walk the planes with a pointer. */
 static BOOL canblit(struct BitMap *bm)
 {
-        WORD i;
-        for (i = 0; i < bm->Depth; i++) {
-                UBYTE *p = bm->Planes[i];
-        if (p == (UBYTE*)0x00000000 || p == (UBYTE*)0xffffffff)
-                        continue;
-                // Lower 2M is guaranteed to be Chip RAM
-                if ((IPTR)p < 0x00200000)
-                        continue;
-                // Re-implementations and UAE may have more Chip RAM.
-                if (TypeOfMem(p) & MEMF_CHIP)
-                        continue;
-                return FALSE;
-        }
-        return USE_BLITTER != 0;
+    PLANEPTR *planes = bm->Planes;
+    UWORD n = bm->Depth;
+
+    while (n--) {
+        IPTR p = (IPTR)*planes++;
+
+        // Lower 2M is guaranteed to be Chip RAM
+        if (p < 0x00200000 || p == (IPTR)-1)
+            continue;
+        // Re-implementations and UAE may have more Chip RAM.
+        if (TypeOfMem((APTR)p) & MEMF_CHIP)
+            continue;
+        return FALSE;
+    }
+    return USE_BLITTER != 0;
+}
+
+/* The byte offset of row y in a plane of bytesperrow bytes. Both fit in 16
+ * bits (every caller has checked y >= 0); gcc -Os on the 68000 calls
+ * __mulsi3 for this product even from UWORDs, so use mulu.w. */
+static inline ULONG rowoffset(UWORD bytesperrow, UWORD y)
+{
+#if defined(__mc68000__)
+    ULONG r = y;
+
+    __asm__ ("mulu.w %1,%0" : "+d" (r) : "dmi" (bytesperrow) : "cc");
+    return r;
+#else
+    return (ULONG)bytesperrow * y;
+#endif
 }
 
 /* Validate before allocating masks or owning the blitter. Zero in a size
  * register encodes the hardware maximum, not an empty rectangle. */
-static BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h)
+static inline BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h)
 {
     if (data->ecs_agnus)
         return (UWORD)(w - 1) < 2048 && (UWORD)(h - 1) < 32768;
@@ -60,18 +79,18 @@ static BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h)
 }
 
 /* A single-row blit never uses its modulo to reach another row. */
-static BOOL blitmodulo(LONG modulo, UWORD height)
+static inline BOOL blitmodulo(LONG modulo, UWORD height)
 {
     return height == 1 || modulo == (WORD)modulo;
 }
 
 /* size and both modulos of a blit are within what the hardware takes */
-static BOOL blitfits(struct amigavideo_staticdata *data, UWORD w, UWORD h, LONG mod1, LONG mod2)
+static inline BOOL blitfits(struct amigavideo_staticdata *data, UWORD w, UWORD h, LONG mod1, LONG mod2)
 {
     return blitsize(data, w, h) && blitmodulo(mod1, h) && blitmodulo(mod2, h);
 }
 
-static void startblitter(struct amigavideo_staticdata *data, UWORD w, UWORD h)
+static inline __attribute__((always_inline)) void startblitter(struct amigavideo_staticdata *data, UWORD w, UWORD h)
 {
     volatile struct Custom *custom = (struct Custom*)0xdff000;
 
@@ -132,7 +151,7 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
     volatile struct Custom *custom = (struct Custom*)0xdff000;
     struct GfxBase *GfxBase = (APTR)data->cs_GfxBase;
     ULONG srcoffset, dstoffset;
-    BYTE shift, i;
+    BYTE shift;
     WORD srcwidth, dstwidth, width;
     LONG srcx2, dstx2;
     UWORD shifta, shiftb;
@@ -171,8 +190,8 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
         intersect = !(srcx > dstx2 || srcx2 < dstx || srcy > dsty + h - 1 || srcy + h - 1 < dsty);
     }
  
-    srcoffset = srcbm->BytesPerRow * srcy + (srcx / 16) * 2;
-    dstoffset = dstbm->BytesPerRow * dsty + (dstx / 16) * 2;
+    srcoffset = rowoffset(srcbm->BytesPerRow, srcy) + (srcx / 16) * 2;
+    dstoffset = rowoffset(dstbm->BytesPerRow, dsty) + (dstx / 16) * 2;
     shift = (dstx & 15) - (srcx & 15);
 
     if (intersect) {
@@ -230,8 +249,8 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
 
     /* Select the first row independently of the horizontal direction. */
     if (reverse != opposite_rows) {
-        srcoffset += srcbm->BytesPerRow * (h - 1);
-        dstoffset += dstbm->BytesPerRow * (h - 1);
+        srcoffset += rowoffset(srcbm->BytesPerRow, h - 1);
+        dstoffset += rowoffset(dstbm->BytesPerRow, h - 1);
     }
 
     /* A blit one word wider than the destination (the source spans one
@@ -265,47 +284,59 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
     custom->bltdmod = dstmod;
     bltcon0 = USEB | USEC | USED | copy_minterm[mode] | shifta;
     custom->bltadat = 0xffff;
-    
-    for (i = 0; i < dstbm->Depth; i++) {
-        UWORD bltcon0b = bltcon0;
-        PLANEPTR source = i < srcbm->Depth ? srcbm->Planes[i] : NULL;
-        /* The write mask protects the planes it clears. It is a UBYTE, so it
-           says nothing about a ninth plane and beyond: leave those writable. */
-        if (i < 8 && !(mask & (1 << i)))
-            continue;
-        if (dstbm->Planes[i] == (UBYTE*)0x00000000 || dstbm->Planes[i] == (UBYTE*)0xffffffff)
-            continue;
-        WaitBlit();
-        if (!source || source == (PLANEPTR)-1) {
-            bltcon0b &= ~USEB;
-            custom->bltcon1 = reverse ? 0x0002 : 0x0000;
-            custom->bltbdat = source ? 0xffff : 0x0000;
-        } else {
-            custom->bltcon1 = (reverse ? 0x0002 : 0x0000) | shiftb;
-            custom->bltbpt = (APTR)(source + srcoffset);
-        }
-        /* A disabled B channel uses BLTBDAT repeatedly. Shifting that
-           constant would drop bits at each word boundary instead of
-           carrying them from the preceding DMA word. */
-        custom->bltcon0 = bltcon0b;
-        if (rowwise) {
-            UWORD row;
 
-            for (row = 0; row < h; row++) {
-                if (row) {
-                    WaitBlit();
-                    if (bltcon0b & USEB)
-                        custom->bltbpt = (APTR)(source + srcoffset + row * srcstep);
-                }
-                custom->bltcpt = (APTR)(dstbm->Planes[i] + dstoffset + row * dststep);
-                custom->bltdpt = (APTR)(dstbm->Planes[i] + dstoffset + row * dststep);
-                startblitter(data, width, 1);
+    {
+        PLANEPTR *dstplanes = dstbm->Planes;
+        PLANEPTR *srcplanes = srcbm->Planes;
+        UWORD planes = dstbm->Depth;
+        UWORD srcdepth = srcbm->Depth;
+        /* Bit p set: plane p may be written. The write mask is a UBYTE, so it
+           says nothing about a ninth plane and beyond: leave those writable. */
+        UWORD writable = mask | 0xff00;
+        UWORD bltcon1 = reverse ? 0x0002 : 0x0000;
+        UWORD p;
+
+        for (p = 0; p < planes; p++, writable >>= 1) {
+            PLANEPTR dstplane = dstplanes[p];
+            PLANEPTR source = p < srcdepth ? srcplanes[p] : NULL;
+            UWORD bltcon0b = bltcon0;
+
+            if (!(writable & 1) || dstplane == NULL || dstplane == (PLANEPTR)-1)
+                continue;
+            dstplane += dstoffset;
+            WaitBlit();
+            if (!source || source == (PLANEPTR)-1) {
+                bltcon0b &= ~USEB;
+                custom->bltcon1 = bltcon1;
+                custom->bltbdat = source ? 0xffff : 0x0000;
+            } else {
+                source += srcoffset;
+                custom->bltcon1 = bltcon1 | shiftb;
+                custom->bltbpt = (APTR)source;
             }
-            continue;
+            /* A disabled B channel uses BLTBDAT repeatedly. Shifting that
+               constant would drop bits at each word boundary instead of
+               carrying them from the preceding DMA word. */
+            custom->bltcon0 = bltcon0b;
+            if (rowwise) {
+                UWORD row;
+
+                for (row = 0; row < h; row++) {
+                    if (row) {
+                        WaitBlit();
+                        if (bltcon0b & USEB)
+                            custom->bltbpt = (APTR)(source + row * srcstep);
+                    }
+                    custom->bltcpt = (APTR)(dstplane + row * dststep);
+                    custom->bltdpt = (APTR)(dstplane + row * dststep);
+                    startblitter(data, width, 1);
+                }
+                continue;
+            }
+            custom->bltcpt = (APTR)dstplane;
+            custom->bltdpt = (APTR)dstplane;
+            startblitter(data, width, h);
         }
-        custom->bltcpt = (APTR)(dstbm->Planes[i] + dstoffset);
-        custom->bltdpt = (APTR)(dstbm->Planes[i] + dstoffset);
-        startblitter(data, width, h);
     }
 
     WaitBlit();
@@ -348,8 +379,8 @@ BOOL blit_copybox_mask(struct amigavideo_staticdata *data, struct BitMap *srcbm,
         intersect = !(srcx > dstx2 || srcx2 < dstx || srcy > dsty + h - 1 || srcy + h - 1 < dsty);
     }
  
-    srcoffset = srcbm->BytesPerRow * srcy + (srcx / 16) * 2;
-    dstoffset = dstbm->BytesPerRow * dsty + (dstx / 16) * 2;
+    srcoffset = rowoffset(srcbm->BytesPerRow, srcy) + (srcx / 16) * 2;
+    dstoffset = rowoffset(dstbm->BytesPerRow, dsty) + (dstx / 16) * 2;
     shift = (dstx & 15) - (srcx & 15);
 
     if (intersect) {
@@ -408,8 +439,8 @@ BOOL blit_copybox_mask(struct amigavideo_staticdata *data, struct BitMap *srcbm,
         return FALSE;
 
     if (reverse) {
-        srcoffset += srcbm->BytesPerRow * (h - 1) + (width - 1) * 2;
-        dstoffset += dstbm->BytesPerRow * (h - 1) + (width - 1) * 2;
+        srcoffset += rowoffset(srcbm->BytesPerRow, h - 1) + (width - 1) * 2;
+        dstoffset += rowoffset(dstbm->BytesPerRow, h - 1) + (width - 1) * 2;
     }
 
         if (needtempmask) {
@@ -533,7 +564,7 @@ BOOL blit_fillrect(struct amigavideo_staticdata *data, struct BitMap *bm, WORD x
     if (fill_minterm[mode] == 0)
         return FALSE;
 
-    offset = bm->BytesPerRow * y1 + (x1 / 16) * 2;
+    offset = rowoffset(bm->BytesPerRow, y1) + (x1 / 16) * 2;
     width = x2 / 16 - x1 / 16 + 1;
     height = y2 - y1 + 1;
 
@@ -664,7 +695,7 @@ BOOL blit_puttemplate(struct amigavideo_staticdata *data, struct BitMap *bm, str
         __func__, tmpl->masktemplate, tmpl->srcx, tmpl->x, tmpl->y, tmpl->width, tmpl->height, type, fgpen, bgpen));
 
     srcoffset = (srcx / 16) * 2;
-    dstoffset = bm->BytesPerRow * dsty + (dstx / 16) * 2;
+    dstoffset = rowoffset(bm->BytesPerRow, dsty) + (dstx / 16) * 2;
 
     srcwidth = srcx2 / 16 - srcx / 16 + 1;
     dstwidth = dstx2 / 16 - dstx / 16 + 1;
@@ -698,7 +729,7 @@ BOOL blit_puttemplate(struct amigavideo_staticdata *data, struct BitMap *bm, str
         afwm = alwm;
         alwm = tmp;
         srcoffset += tmpl->modulo * (height - 1) + (width - 1) * 2;
-        dstoffset += bm->BytesPerRow * (height - 1) + (width - 1) * 2;
+        dstoffset += rowoffset(bm->BytesPerRow, height - 1) + (width - 1) * 2;
     }
 
     srcmod = tmpl->modulo - width * 2;
@@ -811,7 +842,7 @@ BOOL blit_putpattern(struct amigavideo_staticdata *csd, struct BitMap *bm, struc
         pat->mask, pat->maskmodulo, pat->masksrcx,
         pat->pattern, pat->patternsrcx, pat->patternsrcy, pat->patternheight, type));
 
-    dstoffset = bm->BytesPerRow * dsty + (dstx / 16) * 2;
+    dstoffset = rowoffset(bm->BytesPerRow, dsty) + (dstx / 16) * 2;
     dstwidth = dstx2 / 16 - dstx / 16 + 1;
 
     dstx &= 15;
@@ -863,7 +894,7 @@ BOOL blit_putpattern(struct amigavideo_staticdata *csd, struct BitMap *bm, struc
     /* Check every phase before drawing any of them: falling back after a
      * partial invert would invert those pixels twice. */
     maxheight = (UWORD)(height - 1) / (UWORD)pat->patternheight + 1;
-    dststep = bm->BytesPerRow * (UWORD)pat->patternheight;
+    dststep = rowoffset(bm->BytesPerRow, pat->patternheight);
     dstmod = dststep - width * 2;
     if (!blitfits(csd, width, maxheight, dstmod, dstmod))
         return FALSE;
