@@ -304,6 +304,15 @@ struct GfxBase_intern {
      * 0 = not looked up yet.
      */
     OOP_MethodID                HiddAmigaGfxBase;
+
+    /*
+     * m68k-amiga: the native driver's CopyBitMap method, looked up with
+     * OOP_GetMethod() for the driver object RawBlitObj, so BltBitMap() of
+     * plain planar BitMaps calls it without the OOP dispatch.
+     */
+    OOP_Object                 *RawBlitObj;
+    OOP_Class                  *RawBlitClass;
+    OOP_MethodFunc              RawBlitFunc;
 };
 
 struct AlphaPixTabNode

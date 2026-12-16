@@ -28,13 +28,42 @@ BOOL internal_TryRawBlit(struct gfxdisplay_data *driver,
     struct BitMap *src, struct BitMap *dst, WORD sx, WORD sy, WORD dx, WORD dy,
     WORD width, WORD height, ULONG minterm, UBYTE mask, struct GfxBase *GfxBase)
 {
-    OOP_MethodID HiddAmigaGfxBase;
+    struct GfxBase_intern *priv = PrivGBase(GfxBase);
+    OOP_Object *obj = driver->display_gfxhidd;
+    struct pHidd_AmigaGfx_CopyBitMap msg;
 
     if ((driver->display_flags & (DF_ExternalPlanar | DF_SoftCursor)) != DF_ExternalPlanar ||
         !src->Depth || src->Depth > 8 || src->Depth != dst->Depth)
         return FALSE;
 
-    HiddAmigaGfxBase = gfx_AmigaGfxBase(GfxBase);
-    return HIDD_AMIGAGFX_CopyBitMap(driver->display_gfxhidd, src, dst,
-        sx, sy, dx, dy, width, height, MINTERM_TO_GCDRMD(minterm), mask);
+    /* Every plain BitMap blit comes here: call the method function itself,
+       found once per driver object, instead of dispatching each time. */
+    if (priv->RawBlitObj != obj)
+    {
+        OOP_MethodID mid = gfx_AmigaGfxBase(GfxBase);
+        OOP_Class *cl;
+        OOP_MethodFunc func;
+
+        if (mid == (OOP_MethodID)-1)
+            return FALSE;
+        func = (OOP_MethodFunc)OOP_GetMethod(obj, mid + moHidd_AmigaGfx_CopyBitMap, &cl);
+        if (!func)
+            return FALSE;
+        priv->RawBlitClass = cl;
+        priv->RawBlitFunc = func;
+        priv->RawBlitObj = obj;
+    }
+
+    msg.mID    = priv->HiddAmigaGfxBase + moHidd_AmigaGfx_CopyBitMap;
+    msg.src    = src;
+    msg.dest   = dst;
+    msg.sx     = sx;
+    msg.sy     = sy;
+    msg.dx     = dx;
+    msg.dy     = dy;
+    msg.width  = width;
+    msg.height = height;
+    msg.mode   = MINTERM_TO_GCDRMD(minterm);
+    msg.mask   = mask;
+    return (BOOL)priv->RawBlitFunc(priv->RawBlitClass, obj, (OOP_Msg)&msg);
 }
