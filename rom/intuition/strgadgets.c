@@ -1287,15 +1287,17 @@ VOID RefreshStrGadget(struct Gadget *gad,
                            gad->LeftEdge,
                            gad->TopEdge);
             }
-            /* The gadget can have a linked list of IntuiTexts attached. */
-            if(gad->GadgetText)
-            {
-                struct IBox container;
-                GetGadgetIBox(gad, &gi, &container);
-                int_PrintIText(rp, gad->GadgetText,
-                                   container.Left,
-                                   container.Top, FALSE, IntuitionBase);
-            }
+        }
+        /* The gadget can have a linked list of IntuiTexts attached, also when
+           it has no border or image (a plain label above or beside the field):
+           AmigaOS prints it either way. */
+        if (gad->GadgetText)
+        {
+            struct IBox container;
+            GetGadgetIBox(gad, &gi, &container);
+            int_PrintIText(rp, gad->GadgetText,
+                               container.Left,
+                               container.Top, FALSE, IntuitionBase);
         }
         ReleaseGIRPort(rp);
     }
