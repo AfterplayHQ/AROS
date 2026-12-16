@@ -459,6 +459,15 @@ void RefreshPropGadget (struct Gadget * gadget, struct Window * window,
                 break;
             }
 
+            /* Like other non-BOOPSI gadgets, a prop gadget can have a linked
+               list of IntuiTexts, relative to its select box (AmigaOS prints it) */
+            if (gadget->GadgetText)
+            {
+                CalcBBox (window, req, gadget, &bbox);
+                int_PrintIText(rp, gadget->GadgetText, bbox.Left, bbox.Top,
+                               FALSE, IntuitionBase);
+            }
+
         } /* if ((rp = ObtainGIRPort(&gi))) */
 
         if (rp && gadget->Flags & GFLG_DISABLED)
