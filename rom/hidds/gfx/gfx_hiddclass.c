@@ -1044,6 +1044,46 @@ static VOID copybox_impl(OOP_Class *cl, OOP_Object *obj, struct pHidd_Gfx_CopyBo
     OOP_GetAttr(msg->src,  aHidd_ChunkyBM_Buffer, (APTR)&srcPixels);
     OOP_GetAttr(msg->dest, aHidd_ChunkyBM_Buffer, (APTR)&destPixels);
 
+    /*
+     * Clear does not read the source: with every bit writable it sets each
+     * destination pixel to 0, which is what the per-pixel loop below would
+     * do (see DrawPixel). Fill a chunky destination's buffer directly.
+     * AllocBitMap(BMF_CLEAR) clears this way, e.g. for every pointer that
+     * SetPointer() makes: per pixel a 16x16 LUT8 bitmap took about
+     * 1.6 million cycles on a 68000.
+     */
+    if (destPixels && GC_DRMD(msg->gc) == vHidd_GC_DrawMode_Clear &&
+        GC_COLMASK(msg->gc) == ~0 &&
+        dstpf->bytes_per_pixel >= 1 && dstpf->bytes_per_pixel <= 4)
+    {
+        IPTR dest_bytesperline;
+        union
+        {
+            struct pHidd_BitMap_FillMemRect8  m8;
+            struct pHidd_BitMap_FillMemRect16 m16;
+            struct pHidd_BitMap_FillMemRect32 m32;
+        } p;
+
+        OOP_GetAttr(msg->dest, aHidd_BitMap_BytesPerRow, &dest_bytesperline);
+
+        /* HIDD_BM_FillMemRect8/16/24/32() according to bytes per pixel */
+        p.m32.mID    = HiddBitMapBase + moHidd_BitMap_FillMemRect8 + dstpf->bytes_per_pixel - 1;
+        p.m32.dstBuf = destPixels;
+        p.m32.minX   = destX;
+        p.m32.minY   = destY;
+        p.m32.maxX   = destX + msg->width - 1;
+        p.m32.maxY   = destY + msg->height - 1;
+        p.m32.dstMod = dest_bytesperline;
+        if (dstpf->bytes_per_pixel == 1)
+            p.m8.fill  = 0;
+        else if (dstpf->bytes_per_pixel == 2)
+            p.m16.fill = 0;
+        else
+            p.m32.fill = 0;
+        OOP_DoMethod(msg->dest, &p.m32.mID);
+        return;
+    }
+
     if (srcPixels && destPixels)
     {
         /*
