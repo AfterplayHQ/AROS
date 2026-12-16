@@ -80,6 +80,81 @@ static void text_piece(struct RastPort *rp, CONST_STRPTR text, ULONG len, QUAD p
         right += tf->tf_Baseline / 2;
         left += (tf->tf_YSize - tf->tf_Baseline) / 2;
     }
+
+    /* Without kerning or space tables (most bitmap fonts), the pen moves by
+       the same step for every character: x_i = i * step. The extent below
+       takes x_i, x_i + width_i, x_i + tf_XSize and x_i + step for each
+       character; then only the widths need a pass, the rest has a closed
+       form. The extent only grows from one character to the next, so if
+       the whole text passes the checks below every shorter piece does
+       too, except for maxx < minx, which can only get better: it is
+       checked for the first two characters. Otherwise, or for steps that
+       could overflow, the loop below works the piece out. */
+    if (!kern && !space && !off && len <= 8192 && xsize <= 8192 &&
+        txspacing >= -8192 && txspacing <= 8192)
+    {
+        LONG step = xsize + txspacing;
+        LONG xi = 0, wmax = 0, wmax2 = 0, last;
+
+        for (n = 0; n < len; n++)
+        {
+            UBYTE c = text[n];
+            ULONG idx = (c < lochar || c > hichar) ? defidx : (ULONG)(c - lochar);
+            ULONG charloc = charloctab[idx];
+            LONG e = xi + (LONG)(charloc & 0xFFFF);
+
+            if (e > wmax)
+                wmax = e;
+            if (n == 1)
+                wmax2 = wmax;
+            if ((charloc & 0xFFFF) != 8 || ((charloc >> 16) & 7))
+                cells8 = FALSE;
+            xi += step;
+        }
+        /* n = len, xi = len * step */
+        last = xi - step;
+        lo = step < 0 ? xi : 0;
+        hi = wmax;
+        if (xsize + (last > 0 ? last : 0) > hi)
+            hi = xsize + (last > 0 ? last : 0);
+        if (step > hi)
+            hi = step;
+        if (xi > hi)
+            hi = xi;
+        pminx = lo - left;
+        pmaxx = hi - 1 + right;
+        if (pmaxx - pminx < TEXT_PIECE && pminx >= minlimit && pmaxx <= maxlimit)
+        {
+            BOOL ok = TRUE;
+
+            if (len >= 2)
+            {
+                /* the first two characters: x_0 = 0, x_1 = step */
+                LONG lo2 = step < 0 ? 2 * step : 0;
+                LONG hi2 = wmax2;
+
+                if (xsize + (step > 0 ? step : 0) > hi2)
+                    hi2 = xsize + (step > 0 ? step : 0);
+                if (step > hi2)
+                    hi2 = step;
+                if (2 * step > hi2)
+                    hi2 = 2 * step;
+                ok = hi2 - 1 + right >= lo2 - left;
+            }
+            if (ok)
+            {
+                p->count = len;
+                p->advance = xi;
+                p->minx = pminx;
+                p->maxx = pmaxx;
+                p->cells8 = cells8;
+                return;
+            }
+        }
+        lo = hi = pminx = pmaxx = 0;
+        cells8 = TRUE;
+    }
+
     for (n = 0; n < len; n++)
     {
         UBYTE c = text[n];
