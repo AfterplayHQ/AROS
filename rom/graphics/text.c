@@ -53,8 +53,25 @@ static void text_piece(struct RastPort *rp, CONST_STRPTR text, ULONG len, QUAD p
 {
     struct TextFont *tf = rp->Font;
     LONG x = 0, lo = 0, hi = 0, left = 0, right = 0;
+    LONG pminx = 0, pmaxx = 0;
     BOOL cells8 = TRUE;
     ULONG n;
+    /* The font, in locals: the loop stores nothing the compiler could
+       take for one of them. */
+    const ULONG *charloctab = (const ULONG *)tf->tf_CharLoc;
+    const WORD *kern = (const WORD *)tf->tf_CharKern;
+    const WORD *space = (const WORD *)tf->tf_CharSpace;
+    UBYTE lochar = tf->tf_LoChar, hichar = tf->tf_HiChar;
+    ULONG defidx = NUMCHARS(tf) - 1;
+    LONG xsize = tf->tf_XSize, txspacing = rp->TxSpacing;
+    /* pos + minx < -32768 and pos + maxx > 32767 as LONG bounds on minx and
+       maxx, worked out once: QUAD arithmetic for each character is slow on
+       a 68000. When a bound lies beyond a LONG, every character is out
+       (off) or none is (the bound clamped to the end of the LONG range). */
+    QUAD qlo = -32768 - pos, qhi = 32767 - pos;
+    BOOL off = qlo > (QUAD)0x7fffffff || qhi < -(QUAD)0x7fffffff - 1;
+    LONG minlimit = qlo < -(QUAD)0x7fffffff - 1 ? -0x7fffffff - 1 : (LONG)qlo;
+    LONG maxlimit = qhi > (QUAD)0x7fffffff ? 0x7fffffff : (LONG)qhi;
 
     if (rp->AlgoStyle & FSF_BOLD)
         right += tf->tf_BoldSmear;
@@ -66,35 +83,37 @@ static void text_piece(struct RastPort *rp, CONST_STRPTR text, ULONG len, QUAD p
     for (n = 0; n < len; n++)
     {
         UBYTE c = text[n];
-        ULONG idx = (c < tf->tf_LoChar || c > tf->tf_HiChar) ? NUMCHARS(tf) - 1 : c - tf->tf_LoChar;
-        ULONG charloc = ((ULONG *)tf->tf_CharLoc)[idx];
+        ULONG idx = (c < lochar || c > hichar) ? defidx : (ULONG)(c - lochar);
+        ULONG charloc = charloctab[idx];
         LONG nx = x, nlo = lo, nhi = hi, minx, maxx;
 
-        if (tf->tf_CharKern)
-            nx += ((WORD *)tf->tf_CharKern)[idx];
+        if (kern)
+            nx += kern[idx];
         EXTEND(nlo, nhi, nx);
         EXTEND(nlo, nhi, nx + (LONG)(charloc & 0xFFFF));
-        nx += tf->tf_CharSpace ? ((WORD *)tf->tf_CharSpace)[idx] : tf->tf_XSize;
+        nx += space ? space[idx] : xsize;
         EXTEND(nlo, nhi, nx);
-        nx += rp->TxSpacing;
+        nx += txspacing;
         EXTEND(nlo, nhi, nx);
         minx = nlo - left;
         maxx = nhi - 1 + right;
         if (n && (maxx < minx || maxx - minx >= TEXT_PIECE ||
-                  pos + minx < -32768 || pos + maxx > 32767))
+                  off || minx < minlimit || maxx > maxlimit))
             break;
         x = nx;
         lo = nlo;
         hi = nhi;
-        p->minx = minx;
-        p->maxx = maxx;
+        pminx = minx;
+        pmaxx = maxx;
         if ((charloc & 0xFFFF) != 8 || ((charloc >> 16) & 7) ||
-            (tf->tf_CharKern && ((WORD *)tf->tf_CharKern)[idx] != 0) ||
-            (tf->tf_CharSpace && ((WORD *)tf->tf_CharSpace)[idx] != 8))
+            (kern && kern[idx] != 0) ||
+            (space && space[idx] != 8))
             cells8 = FALSE;
     }
     p->count = n;
     p->advance = x;
+    p->minx = pminx;
+    p->maxx = pmaxx;
     p->cells8 = cells8;
 }
 
@@ -340,27 +359,31 @@ void BltTemplateBasedText(struct RastPort *rp, CONST_STRPTR text, ULONG len,
                 WORD wx = x;
                 UWORD srcshift = glyphpos & 7;
                 UWORD dstshift = wx & 7;
+                /* The glyph's row, shifted to the top of a word, keeps
+                   its first glyphwidth bits; then it moves to its place
+                   in the raster. Whether it takes a second source byte and
+                   reaches into a second raster byte is the same for each
+                   row: worked out once. */
+                UWORD keep = (UWORD)(0xff00 << (8 - glyphwidth));
+                BOOL twosrc = srcshift + glyphwidth > 8;
+                BOOL twodst = dstshift + glyphwidth > 8;
+                UWORD modulo = tf->tf_Modulo;
+                WORD rows;
 
                 glyphdata = (UBYTE *)tf->tf_CharData + glyphpos / 8;
                 dst = raster + wx / 8;
 
-                for (y = 0; y < rasheight; y++) {
-                    UWORD source = (UWORD)glyphdata[0] << 8;
-                    UBYTE bits;
-                    UWORD packed;
+                for (rows = rasheight; rows > 0; rows--) {
+                    UWORD packed = (UWORD)glyphdata[0] << 8;
 
-                    if (srcshift + glyphwidth > 8)
-                        source |= glyphdata[1];
-                    bits = (source >> (8 - srcshift)) &
-                           (0xff << (8 - glyphwidth));
-                    packed = ((UWORD)bits << 8) >> dstshift;
+                    if (twosrc)
+                        packed |= glyphdata[1];
+                    packed = ((UWORD)(packed << srcshift) & keep) >> dstshift;
+                    dst[0] |= packed >> 8;
+                    if (twodst)
+                        dst[1] |= (UBYTE)packed;
 
-                    if (packed & 0xff00)
-                        dst[0] |= packed >> 8;
-                    if ((dstshift + glyphwidth > 8) && (packed & 0xff))
-                        dst[1] |= packed;
-
-                    glyphdata += tf->tf_Modulo;
+                    glyphdata += modulo;
                     dst += raswidth_bpr;
                 }
             } else for(bold = 0; bold <= is_bold; bold++) {
