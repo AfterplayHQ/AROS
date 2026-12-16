@@ -492,11 +492,29 @@ void ReleaseSharedPointer(struct SharedPointer *pointer,
 
 // TODO: Move to arch specific files.
 #ifdef __mc68000__
-/* See intuition_intern.h */
+/* See intuition_intern.h. Classic scaling applies to plain BitMaps and to
+ * screens in a native chipset mode, whose driver bitmaps hold the screen's
+ * own pixels just as plain ones do (as on AmigaOS, the pointer then moves
+ * one high-resolution, interlaced pixel per tick on every native screen).
+ * Display drivers' own modes (graphics.library numbers them from
+ * 0x00100000 up, AROS_RTG_MONITOR_ID) convert in the driver. */
+#define INT_RTG_MONITOR_ID 0x00100000
+
+static BOOL int_ClassicCoords(const struct Screen *screen)
+{
+    ULONG modeid;
+
+    if (!screen || !screen->RastPort.BitMap)
+        return FALSE;
+    if (!IS_HIDD_BM(screen->RastPort.BitMap))
+        return TRUE;
+    modeid = GetPrivScreen(screen)->ModeID;
+    return (modeid != INVALID_ID) && (modeid < INT_RTG_MONITOR_ID);
+}
+
 UWORD int_MouseScaleX(const struct Screen *screen)
 {
-    if (screen && screen->RastPort.BitMap &&
-        !IS_HIDD_BM(screen->RastPort.BitMap) &&
+    if (int_ClassicCoords(screen) &&
         !(screen->ViewPort.Modes & (HIRES | SUPERHIRES)))
         return 2;
     return 1;
@@ -504,8 +522,7 @@ UWORD int_MouseScaleX(const struct Screen *screen)
 
 UWORD int_MouseScaleY(const struct Screen *screen)
 {
-    if (screen && screen->RastPort.BitMap &&
-        !IS_HIDD_BM(screen->RastPort.BitMap) &&
+    if (int_ClassicCoords(screen) &&
         !(screen->ViewPort.Modes & LACE))
         return 2;
     return 1;
