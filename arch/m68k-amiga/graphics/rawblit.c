@@ -6,9 +6,22 @@
 #include "amigagfx_intern.h"
 #include <hidd/amigavideo.h>
 
+/*
+ * The interface ID lookup hashes and compares the ID string. BltBitMap() of
+ * plain planar BitMaps comes here on every call (a game drawing 1-pixel
+ * columns makes hundreds per frame), so keep the result once it is known.
+ */
 OOP_MethodID gfx_AmigaGfxBase(struct GfxBase *GfxBase)
 {
-    return OOP_GetMethodID(IID_Hidd_AmigaGfx, 0);
+    OOP_MethodID mid = PrivGBase(GfxBase)->HiddAmigaGfxBase;
+
+    if (!mid)
+    {
+        mid = OOP_GetMethodID(IID_Hidd_AmigaGfx, 0);
+        if (mid != (OOP_MethodID)-1)
+            PrivGBase(GfxBase)->HiddAmigaGfxBase = mid;
+    }
+    return mid;
 }
 
 BOOL internal_TryRawBlit(struct gfxdisplay_data *driver,

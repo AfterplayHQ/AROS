@@ -296,6 +296,14 @@ struct GfxBase_intern {
      */
     struct MinList              alphapixtabs;
     struct SignalSemaphore      alphapixtabs_sema;
+
+    /*
+     * The method base of a native chipset driver's private interface
+     * (m68k-amiga: IID_Hidd_AmigaGfx). The driver registers it after
+     * graphics starts, so it is looked up on first use and kept here;
+     * 0 = not looked up yet.
+     */
+    OOP_MethodID                HiddAmigaGfxBase;
 };
 
 struct AlphaPixTabNode
