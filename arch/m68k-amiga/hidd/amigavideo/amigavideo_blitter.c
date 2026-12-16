@@ -43,8 +43,8 @@ static BOOL canblit(struct BitMap *bm)
     while (n--) {
         IPTR p = (IPTR)*planes++;
 
-        // Lower 2M is guaranteed to be Chip RAM
-        if (p < 0x00200000 || p == (IPTR)-1)
+        // Lower 2M is guaranteed to be Chip RAM; -1 wraps to 0 here
+        if (p + 1 <= 0x00200000)
             continue;
         // Re-implementations and UAE may have more Chip RAM.
         if (TypeOfMem((APTR)p) & MEMF_CHIP)
@@ -71,7 +71,7 @@ static inline ULONG rowoffset(UWORD bytesperrow, UWORD y)
 
 /* Validate before allocating masks or owning the blitter. Zero in a size
  * register encodes the hardware maximum, not an empty rectangle. */
-static inline BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h)
+static inline __attribute__((always_inline)) BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h)
 {
     if (data->ecs_agnus)
         return (UWORD)(w - 1) < 2048 && (UWORD)(h - 1) < 32768;
@@ -79,13 +79,13 @@ static inline BOOL blitsize(struct amigavideo_staticdata *data, UWORD w, UWORD h
 }
 
 /* A single-row blit never uses its modulo to reach another row. */
-static inline BOOL blitmodulo(LONG modulo, UWORD height)
+static inline __attribute__((always_inline)) BOOL blitmodulo(LONG modulo, UWORD height)
 {
     return height == 1 || modulo == (WORD)modulo;
 }
 
 /* size and both modulos of a blit are within what the hardware takes */
-static inline BOOL blitfits(struct amigavideo_staticdata *data, UWORD w, UWORD h, LONG mod1, LONG mod2)
+static inline __attribute__((always_inline)) BOOL blitfits(struct amigavideo_staticdata *data, UWORD w, UWORD h, LONG mod1, LONG mod2)
 {
     return blitsize(data, w, h) && blitmodulo(mod1, h) && blitmodulo(mod2, h);
 }
@@ -289,29 +289,39 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
         PLANEPTR *dstplanes = dstbm->Planes;
         PLANEPTR *srcplanes = srcbm->Planes;
         UWORD planes = dstbm->Depth;
-        UWORD srcdepth = srcbm->Depth;
+        UWORD srcleft = srcbm->Depth;
         /* Bit p set: plane p may be written. The write mask is a UBYTE, so it
            says nothing about a ninth plane and beyond: leave those writable. */
         UWORD writable = mask | 0xff00;
         UWORD bltcon1 = reverse ? 0x0002 : 0x0000;
-        UWORD p;
+        UWORD bltcon1b = bltcon1 | shiftb;
+        UWORD bltcon0nob = bltcon0 & ~USEB;
+        /* Every caller admits the complete operation before OwnBlitter. */
+        UWORD bltsize = (h << 6) | (width & 63);
+        BOOL ecs = data->ecs_agnus;
 
-        for (p = 0; p < planes; p++, writable >>= 1) {
-            PLANEPTR dstplane = dstplanes[p];
-            PLANEPTR source = p < srcdepth ? srcplanes[p] : NULL;
-            UWORD bltcon0b = bltcon0;
+        for (; planes; planes--, writable >>= 1) {
+            PLANEPTR dstplane = *dstplanes++;
+            PLANEPTR source = NULL;
+            UWORD bltcon0b;
 
-            if (!(writable & 1) || dstplane == NULL || dstplane == (PLANEPTR)-1)
+            if (srcleft) {
+                source = *srcplanes++;
+                srcleft--;
+            }
+            if (!(writable & 1) || (IPTR)dstplane + 1 <= 1)
                 continue;
             dstplane += dstoffset;
             WaitBlit();
-            if (!source || source == (PLANEPTR)-1) {
-                bltcon0b &= ~USEB;
+            /* NULL or -1 */
+            if ((IPTR)source + 1 <= 1) {
+                bltcon0b = bltcon0nob;
                 custom->bltcon1 = bltcon1;
                 custom->bltbdat = source ? 0xffff : 0x0000;
             } else {
                 source += srcoffset;
-                custom->bltcon1 = bltcon1 | shiftb;
+                bltcon0b = bltcon0;
+                custom->bltcon1 = bltcon1b;
                 custom->bltbpt = (APTR)source;
             }
             /* A disabled B channel uses BLTBDAT repeatedly. Shifting that
@@ -335,7 +345,11 @@ BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, stru
             }
             custom->bltcpt = (APTR)dstplane;
             custom->bltdpt = (APTR)dstplane;
-            startblitter(data, width, h);
+            if (ecs) {
+                custom->bltsizv = h;
+                custom->bltsizh = width;
+            } else
+                custom->bltsize = bltsize;
         }
     }
 
