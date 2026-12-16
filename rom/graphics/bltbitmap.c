@@ -55,109 +55,20 @@ static inline ULONG bitmap_depth(struct BitMap *bitmap)
     return IS_HIDD_BM(bitmap) ? (ULONG)HIDD_BM_REALDEPTH(bitmap) : (ULONG)bitmap->Depth;
 }
 
-/*****************************************************************************
-
-    NAME */
-#include <graphics/gfx.h>
-#include <proto/graphics.h>
-
-        AROS_LH11(LONG, BltBitMap,
-
-/*  SYNOPSIS */
-        AROS_LHA(struct BitMap *, srcBitMap, A0),
-        AROS_LHA(WORD           , xSrc, D0),
-        AROS_LHA(WORD           , ySrc, D1),
-        AROS_LHA(struct BitMap *, destBitMap, A1),
-        AROS_LHA(WORD           , xDest, D2),
-        AROS_LHA(WORD           , yDest, D3),
-        AROS_LHA(WORD           , xSize, D4),
-        AROS_LHA(WORD           , ySize, D5),
-        AROS_LHA(UBYTE          , minterm, D6),
-        AROS_LHA(UBYTE          , mask, D7),
-        AROS_LHA(PLANEPTR       , tempA, A2),
-
-/*  LOCATION */
-        struct GfxBase *, GfxBase, 5, Graphics)
-
-/*  FUNCTION
-        Moves a part of a bitmap around or into another bitmap.
-
-    INPUTS
-        srcBitMap - Copy from this bitmap.
-        xSrc, ySrc - This is the upper left corner of the area to copy.
-        destBitMap - Copy to this bitmap. May be the same as srcBitMap.
-        xDest, yDest - Upper left corner where to place the copy
-        xSize, ySize - The size of the area to copy
-        minterm - How to copy. Most useful values are 0x00C0 for a vanilla
-                copy, 0x0030 to invert the source and then copy or 0x0050
-                to ignore the source and just invert the destination. If
-                you want to calculate other values, then you must know that
-                channel A is set, if you are inside the rectangle, channel
-                B is the source and channel C is the destination of the
-                rectangle.
-
-                Bit     ABC
-                 0      000
-                 1      001
-                 2      010
-                 3      011
-                 4      100
-                 5      101
-                 6      110
-                 7      111
-
-                So 0x00C0 means: D is set if one is inside the rectangle
-                (A is set) and B (the source) is set and cleared otherwise.
-
-                To fill the rectangle, you would want to set D when A is
-                set, so the value is 0x00F0.
-
-        mask - Which planes should be copied. Typically, you should set
-                this to ~0L.
-        tempA - If the copy overlaps exactly to the left or right (i.e. the
-                scan line addresses overlap), and tempA is non-zero, it
-                points to enough chip accessible memory to hold a line of a
-                source for the blit (i.e. CHIP RAM). BltBitMap will allocate
-                (and free) the needed TempA if none is provided and one is
-                needed.  Blit overlap is determined from the relation of
-                the first non-masked planes in the source and destination
-                bit maps.
-
-    RESULT
-        The number of planes actually involved in the blit.
-
-    NOTES
-        If a special hardware is available, this function will use it.
-
-        As a special case, plane pointers of destBitMap can contain NULL
-        or -1, which will act as if the plane was filled with 0's or 1's,
-        respectively.
-
-    EXAMPLE
-
-    BUGS
-
-    SEE ALSO
-        ClipBlit(), BltBitMapRastPort()
-
-    INTERNALS
-
-    HISTORY
-        20-Oct-26 Try native raw-bitmap copies before temporary wrappers.
-
-*****************************************************************************/
+/* BltBitMap() but for the case its start takes (bltbitmap_fast() below). Not
+   inlined: its set-up (many registers, a large frame) is for the cases that
+   need it. */
+static LONG __attribute__((noinline)) bltbitmap_general(struct BitMap *srcBitMap,
+    WORD xSrc, WORD ySrc, struct BitMap *destBitMap, WORD xDest, WORD yDest,
+    WORD xSize, WORD ySize, UBYTE minterm, UBYTE mask, PLANEPTR tempA,
+    struct GfxBase *GfxBase)
 {
-    AROS_LIBFUNC_INIT
     LONG planecnt;
     ULONG wSrc, wDest;
     ULONG x;
     ULONG depth;
     struct gfxdisplay_data *planar_driver = NULL;
 
-    FIX_GFXCOORD(xSrc);
-    FIX_GFXCOORD(ySrc);
-    FIX_GFXCOORD(xDest);
-    FIX_GFXCOORD(yDest);
 
     D(bug("BltBitMap(%p, %d, %d, %p, %d, %d, %d, %d, %x)\n"
           , srcBitMap, xSrc, ySrc, destBitMap, xDest, yDest, xSize, ySize, minterm));
@@ -404,6 +315,151 @@ static inline ULONG bitmap_depth(struct BitMap *bitmap)
     }
 
     return planecnt;
+
+}
+
+/* The common case on a native chipset, before anything else: two different
+   plain BitMaps (not interleaved) and a rectangle inside both, so that the
+   clipping in bltbitmap_general() changes nothing, and the active View's
+   display driver a native planar one. It goes to internal_PlanarBlit() with
+   the arguments bltbitmap_general() would give it; -1 when it does not
+   take the blit, then nothing has been done. */
+static inline LONG bltbitmap_fast(struct BitMap *srcBitMap,
+    LONG xSrc, LONG ySrc, struct BitMap *destBitMap, LONG xDest, LONG yDest,
+    LONG xSize, LONG ySize, ULONG minterm, ULONG mask, struct GfxBase *GfxBase)
+{
+    struct View *view = GfxBase->ActiView;
+    struct ViewPort *vp;
+    struct gfxdisplay_data *planar_driver;
+    UBYTE mt = minterm & 0xF0;
+
+    if (srcBitMap == destBitMap || IS_HIDD_BM(srcBitMap) || IS_HIDD_BM(destBitMap) ||
+            !view || !(vp = view->ViewPort) || !(mask & 0xFF) ||
+            mt == 0x00 || mt == 0x50 || mt == 0xF0 ||
+            ((srcBitMap->Flags | destBitMap->Flags) & BMF_INTERLEAVED) ||
+            xSrc < 0 || ySrc < 0 || xDest < 0 || yDest < 0 || xSize <= 0 || ySize <= 0 ||
+            ySrc + ySize > srcBitMap->Rows || yDest + ySize > destBitMap->Rows ||
+            xSrc + xSize > (LONG)srcBitMap->BytesPerRow * 8 ||
+            xDest + xSize > (LONG)destBitMap->BytesPerRow * 8)
+        return -1;
+
+    planar_driver = GET_VP_DRIVERDATA(vp);
+    if (!planar_driver || planar_driver == (struct gfxdisplay_data *)CDD(GfxBase) ||
+            (planar_driver->display_flags & (DF_ExternalPlanar | DF_SoftCursor)) != DF_ExternalPlanar)
+        return -1;
+
+    return internal_PlanarBlit(srcBitMap, destBitMap,
+        xSrc, ySrc, xSize, ySize, xDest, yDest, mt | 0x0A, mask & 0xFF, GfxBase);
+}
+
+/*****************************************************************************
+
+    NAME */
+#include <graphics/gfx.h>
+#include <proto/graphics.h>
+
+        AROS_LH11(LONG, BltBitMap,
+
+/*  SYNOPSIS */
+        AROS_LHA(struct BitMap *, srcBitMap, A0),
+        AROS_LHA(WORD           , xSrc, D0),
+        AROS_LHA(WORD           , ySrc, D1),
+        AROS_LHA(struct BitMap *, destBitMap, A1),
+        AROS_LHA(WORD           , xDest, D2),
+        AROS_LHA(WORD           , yDest, D3),
+        AROS_LHA(WORD           , xSize, D4),
+        AROS_LHA(WORD           , ySize, D5),
+        AROS_LHA(UBYTE          , minterm, D6),
+        AROS_LHA(UBYTE          , mask, D7),
+        AROS_LHA(PLANEPTR       , tempA, A2),
+
+/*  LOCATION */
+        struct GfxBase *, GfxBase, 5, Graphics)
+
+/*  FUNCTION
+        Moves a part of a bitmap around or into another bitmap.
+
+    INPUTS
+        srcBitMap - Copy from this bitmap.
+        xSrc, ySrc - This is the upper left corner of the area to copy.
+        destBitMap - Copy to this bitmap. May be the same as srcBitMap.
+        xDest, yDest - Upper left corner where to place the copy
+        xSize, ySize - The size of the area to copy
+        minterm - How to copy. Most useful values are 0x00C0 for a vanilla
+                copy, 0x0030 to invert the source and then copy or 0x0050
+                to ignore the source and just invert the destination. If
+                you want to calculate other values, then you must know that
+                channel A is set, if you are inside the rectangle, channel
+                B is the source and channel C is the destination of the
+                rectangle.
+
+                Bit     ABC
+                 0      000
+                 1      001
+                 2      010
+                 3      011
+                 4      100
+                 5      101
+                 6      110
+                 7      111
+
+                So 0x00C0 means: D is set if one is inside the rectangle
+                (A is set) and B (the source) is set and cleared otherwise.
+
+                To fill the rectangle, you would want to set D when A is
+                set, so the value is 0x00F0.
+
+        mask - Which planes should be copied. Typically, you should set
+                this to ~0L.
+        tempA - If the copy overlaps exactly to the left or right (i.e. the
+                scan line addresses overlap), and tempA is non-zero, it
+                points to enough chip accessible memory to hold a line of a
+                source for the blit (i.e. CHIP RAM). BltBitMap will allocate
+                (and free) the needed TempA if none is provided and one is
+                needed.  Blit overlap is determined from the relation of
+                the first non-masked planes in the source and destination
+                bit maps.
+
+    RESULT
+        The number of planes actually involved in the blit.
+
+    NOTES
+        If a special hardware is available, this function will use it.
+
+        As a special case, plane pointers of destBitMap can contain NULL
+        or -1, which will act as if the plane was filled with 0's or 1's,
+        respectively.
+
+    EXAMPLE
+
+    BUGS
+
+    SEE ALSO
+        ClipBlit(), BltBitMapRastPort()
+
+    INTERNALS
+
+    HISTORY
+        20-Oct-26 Try native raw-bitmap copies before temporary wrappers.
+
+*****************************************************************************/
+{
+    AROS_LIBFUNC_INIT
+
+    LONG done;
+
+    FIX_GFXCOORD(xSrc);
+    FIX_GFXCOORD(ySrc);
+    FIX_GFXCOORD(xDest);
+    FIX_GFXCOORD(yDest);
+
+    done = bltbitmap_fast(srcBitMap, xSrc, ySrc, destBitMap, xDest, yDest,
+                          xSize, ySize, minterm, mask, GfxBase);
+    if (done >= 0)
+        return done;
+
+    return bltbitmap_general(srcBitMap, xSrc, ySrc, destBitMap, xDest, yDest,
+                             xSize, ySize, minterm, mask, tempA, GfxBase);
 
     AROS_LIBFUNC_EXIT
 
