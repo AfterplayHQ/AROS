@@ -244,6 +244,8 @@ static VOID onFlushTimer(struct AFSBase *handler, struct Volume *volume)
                     volume->ioh.flags &= ~IOHF_MOTOR_OFF;
             }
         }
+        else
+            stopFlushMotor(handler, volume); /* not a DOS volume or no disk */
     }
 }
 
@@ -378,6 +380,13 @@ LONG AFS_work(struct ExecBase *SysBase)
         ULONG changemask = 1L << SIGBREAKB_CTRL_F;
         ULONG notifymask = 1L << handler->notify_mp->mp_SigBit;
         ULONG sigs;
+
+        /* Reads that no packet asked for (mounting the volume, a disk
+         * change) leave the motor running: start the timer that turns it
+         * off, as a packet would have. */
+        if ((volume->ioh.flags & IOHF_MOTOR_OFF)
+                && !(handler->timer_flags & TIMER_ACTIVE))
+            startFlushTimer(handler);
 
         sigs = Wait(packetmask | timermask | changemask | notifymask);
 
