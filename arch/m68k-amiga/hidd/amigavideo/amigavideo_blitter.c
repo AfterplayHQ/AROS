@@ -86,37 +86,45 @@ static void startblitter(struct amigavideo_staticdata *data, UWORD w, UWORD h)
 #define LEFTMASK(x)  ((UWORD)(0xffffU >> (x)))
 #define RIGHTMASK(x) ((UWORD)(0xffffU << (15 - (x))))
 
-static const UBYTE copy_minterm[] = { 0xff, 0x8a, 0x00, 0xca, 0x00, 0x00, 0x00, 0xea, 0x00, 0x00, 0xff, 0x00, 0x3a, 0x00, 0x00, 0xff };
-/* Every entry carries /AC (NABC | NANBC = 0x0a), which is what leaves the
- * destination alone where the A channel's edge mask is zero. Without it a blit
- * clears the pixels its first and last word mask out.
+/* Blitter minterm for each GC draw mode: A is the edge mask, B the source,
+ * C and D the destination.
  *
- * [1] = And (D = src AND dst): ABC is 0x80, so the entry is 0x8a.
- * [7] = Or (D = src OR dst): A(B + C) is 0xe0, so the entry is 0xea.
- * [12] = CopyInverted (D = NOT src): copy minterm 0xca with the B (source)
- * channel inverted -> 0x3a. Used by DrawImageState for an icon's selected
- * state; without it that blit fell back to the per-pixel software CopyBox
- * (~0.8s per icon on a 68000). */
-// A-DAT = edge masking
-// B     = source
-// C     = destination
-// D     = destination
-//  0: zero (->fillrect)
-//  1: src AND dst              /AC + ABC
-//  2: src AND NOT dst          /AC + AB/C
-//  3: src                      /AC + AB
-//  4: NOT src AND dst          /AC + A/B/C
-//  5: dst (nop)
-//  6: src XOR dst              /AC + A
-//  7: copy source and blit thru mask
-//  8:
-//  9:
-// 10: NOT dst (->fillrect)
-// 11:
-// 12:
-// 13:
-// 14:
-// 15: one (->fillrect)
+ * A GC draw mode is an X11-style function f(src, dst) whose bit 3 - (2*src + dst)
+ * gives the result; a minterm's bit 4 + 2*B + C gives D where A is set. So the
+ * A-set half of the minterm is the draw mode with its four bits reversed (the
+ * same mapping as graphics' MINTERM_TO_GCDRMD). Every entry also carries /AC
+ * (NABC | NANBC = 0x0a), which leaves the destination alone where the edge
+ * mask is zero. Without it a blit clears the pixels its first and last word
+ * mask out.
+ *
+ * Modes that ignore the source (Clear, Invert, Set) are 0xff: they go to
+ * blit_fillrect. All the others are blitted, as BltBitMap does on AmigaOS
+ * for any minterm. Before, only Copy, And, Or and CopyInverted were here and
+ * the rest took the per-pixel software CopyBox: a cookie-cut mask blit
+ * (minterm 0x20, AndInverted) of 30x119 pixels in 5 planes cost about
+ * 60 frames on a 68000.
+ *
+ *  0: zero (->fillrect)
+ *  1: src AND dst                0x8a
+ *  2: src AND NOT dst            0x4a
+ *  3: src (copy)                 0xca
+ *  4: NOT src AND dst            0x2a
+ *  5: dst (no-op)                0xaa
+ *  6: src XOR dst                0x6a
+ *  7: src OR dst                 0xea
+ *  8: NOT (src OR dst)           0x1a
+ *  9: NOT (src XOR dst)          0x9a
+ * 10: NOT dst (->fillrect)
+ * 11: src OR NOT dst             0xda
+ * 12: NOT src                    0x3a
+ * 13: NOT src OR dst             0xba
+ * 14: NOT (src AND dst)          0x7a
+ * 15: one (->fillrect)
+ */
+static const UBYTE copy_minterm[] = {
+    0xff, 0x8a, 0x4a, 0xca, 0x2a, 0xaa, 0x6a, 0xea,
+    0x1a, 0x9a, 0xff, 0xda, 0x3a, 0xba, 0x7a, 0xff
+};
 
 BOOL blit_copybox(struct amigavideo_staticdata *data, struct BitMap *srcbm, struct BitMap *dstbm,
     WORD srcx, WORD srcy, UWORD w, UWORD h, WORD dstx, WORD dsty, HIDDT_DrawMode mode, UBYTE mask)
