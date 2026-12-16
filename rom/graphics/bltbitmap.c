@@ -23,15 +23,36 @@ static void copyonepixel(PLANEPTR src, ULONG xsrc, PLANEPTR dest,
    source/destination depth. NULL and -1 destination planes are constants. */
 static LONG count_planar_planes(const struct BitMap *bitmap, ULONG depth, UBYTE mask)
 {
+    const PLANEPTR *planes = bitmap->Planes;
     LONG count = 0;
-    ULONG plane;
 
-    for (plane = 0; plane < depth && plane < 8; plane++) {
-        if ((mask & (1U << plane)) && bitmap->Planes[plane] != NULL &&
-                bitmap->Planes[plane] != (PLANEPTR)-1)
+    if (depth > 8)
+        depth = 8;
+    for (; depth; depth--, mask >>= 1) {
+        PLANEPTR p = *planes++;
+
+        if ((mask & 1) && p != NULL && p != (PLANEPTR)-1)
             count++;
     }
     return count;
+}
+
+/* GetBitMapAttr(bitmap, BMA_WIDTH) and (bitmap, BMA_DEPTH), worked out here
+   without the library calls: BltBitMap() needs both for each of its
+   bitmaps on every call, and a game drawing 1-pixel columns makes hundreds
+   of calls a frame. */
+static inline ULONG bitmap_width(const struct BitMap *bitmap)
+{
+    ULONG width = (ULONG)bitmap->BytesPerRow * 8;
+
+    if ((bitmap->Flags & BMF_INTERLEAVED) && bitmap->Depth)
+        width /= bitmap->Depth;
+    return width;
+}
+
+static inline ULONG bitmap_depth(struct BitMap *bitmap)
+{
+    return IS_HIDD_BM(bitmap) ? (ULONG)HIDD_BM_REALDEPTH(bitmap) : (ULONG)bitmap->Depth;
 }
 
 /*****************************************************************************
@@ -167,13 +188,13 @@ static LONG count_planar_planes(const struct BitMap *bitmap, ULONG depth, UBYTE 
     if(planar_driver == (struct gfxdisplay_data *)CDD(GfxBase))
         planar_driver = NULL;
 
-    wSrc  = GetBitMapAttr(srcBitMap, BMA_WIDTH);
-    wDest = GetBitMapAttr(destBitMap, BMA_WIDTH);
+    wSrc  = bitmap_width(srcBitMap);
+    wDest = bitmap_width(destBitMap);
 
     /* Clip all blits */
 
-    depth = GetBitMapAttr(srcBitMap, BMA_DEPTH);
-    x     = GetBitMapAttr(destBitMap, BMA_DEPTH);
+    depth = bitmap_depth(srcBitMap);
+    x     = bitmap_depth(destBitMap);
 
     if(x < depth) depth = x;
 
