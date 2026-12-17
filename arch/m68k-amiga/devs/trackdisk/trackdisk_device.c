@@ -557,7 +557,18 @@ static void TD_BootNode(
     devnode = MakeDosNode(pp);
 
     if (devnode)
+    {
+        /*
+         * MakeDosNode() gives every handler AROS_STACKSIZE (16 KB). The
+         * floppy file system needs far less (at most about 1.1 KB in a
+         * long game soak; its validator recurses about 56 bytes per
+         * directory level or hash chain entry), and with four drives
+         * the 16 KB stacks pinned 64 KB of a 512 KB machine. 8 KB is
+         * the platform's minimum process stack (PROC_MINSTACKSIZE).
+         */
+        devnode->dn_StackSize = 8192;
         AddBootNode(pp[DE_BOOTPRI + 4], 0, devnode, NULL);
+    }
 }
 /* Kickstart 1.x compatible offsets of the base pointers (see struct TrackDiskBase) */
 typedef char td_check_sysbase[(offsetof(struct TrackDiskBase, td_SysBase) == 0x34) ? 1 : -1];
