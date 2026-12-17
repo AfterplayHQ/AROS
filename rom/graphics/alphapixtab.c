@@ -97,6 +97,15 @@ void gfx_UpdateAlphaPixTabs(OOP_Object *colmap, HIDDT_Color *colors, ULONG first
     if (!colmap || !count || first + count > AROS_PALETTE_SIZE)
         return;
 
+    /*
+     * Usually there is no such bitmap at all: skip the lock then. Reading
+     * the list head is one access, and a node added at the same time would
+     * miss this change with the lock too, since AllocBitMap() takes the
+     * friend's colours before it adds the node.
+     */
+    if (IsListEmpty((struct List *)&PrivGBase(GfxBase)->alphapixtabs))
+        return;
+
     ObtainSemaphoreShared(&PrivGBase(GfxBase)->alphapixtabs_sema);
     ForeachNode(&PrivGBase(GfxBase)->alphapixtabs, n)
     {

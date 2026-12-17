@@ -330,6 +330,13 @@ VOID AmigaVideoBM__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg
             handled = TRUE;
             break;
 
+        case aoHidd_BitMap_PixFmt:
+            /* The base class's value, without the two superclass calls:
+             * SetRGB32() asks for it on every colour change. */
+            *msg->storage = (IPTR)BM_PIXFMT(o);
+            handled = TRUE;
+            break;
+
         case aoHidd_BitMap_BytesPerRow:
             if (data->bytesperrow == 0) {
                 IPTR width = 0;

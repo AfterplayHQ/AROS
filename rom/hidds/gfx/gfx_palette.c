@@ -248,6 +248,18 @@ void GfxPaletteQueue(struct HIDDCompositorData *data)
 {
     struct GfxPaletteWorker *state = &data->palette;
 
+#if !defined(__AROSEXEC_SMP__)
+    /*
+     * With no worker to wake and a refresh already pending there is nothing
+     * to change: skip the lock (on every SetRGB32()). Both flags are set
+     * under it; a worker that becomes ready later reads dirty under it and
+     * flushes the colours set before this call. Single CPU only: on SMP a
+     * worker on another CPU could have become ready unseen.
+     */
+    if (!state->ready && state->dirty)
+        return;
+#endif
+
     ObtainSemaphore(&state->notify);
     if (!state->stopping)
     {

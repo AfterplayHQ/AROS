@@ -278,8 +278,12 @@ BOOL CM__Hidd_ColorMap__SetColors(OOP_Class *cl, OOP_Object *o,
     
     for (i = 0; i < msg->numColors; i ++)
     {
-        /* Set the color */
-        *col = msg->colors[i];
+        /* Set the color (by field: gcc -Os makes a struct copy a call to memmove) */
+        col->red    = msg->colors[i].red;
+        col->green  = msg->colors[i].green;
+        col->blue   = msg->colors[i].blue;
+        col->alpha  = msg->colors[i].alpha;
+        col->pixval = msg->colors[i].pixval;
         
         /* Set the pixval using the supplied pixel format */
         if (IS_TRUECOLOR(pf))
