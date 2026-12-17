@@ -165,10 +165,16 @@ int main(void) {
     asm volatile("\n.asciz \"/* struct Layer */\"" ::);
     DEFINE(ly_Lock       , offsetof (struct Layer, Lock));
 
+    asm volatile("\n.asciz \"/* struct SignalSemaphore */\"" ::);
+    DEFINE(ss_NestCount  , offsetof (struct SignalSemaphore, ss_NestCount));
+    DEFINE(ss_Owner      , offsetof (struct SignalSemaphore, ss_Owner));
+    DEFINE(ss_QueueCount , offsetof (struct SignalSemaphore, ss_QueueCount));
+
     asm volatile("\n.asciz \"/* Task Flags */\"" ::);
     DEFINE(TS_RUN        , TS_RUN);
     DEFINE(TS_READY      , TS_READY);
     DEFINE(TS_WAIT       , TS_WAIT);
+    DEFINE(TS_REMOVED    , TS_REMOVED);
     DEFINE(TF_STACKCHK   , TF_STACKCHK);
     DEFINE(TF_EXCEPT     , TF_EXCEPT);
     DEFINE(TF_SWITCH     , TF_SWITCH);
@@ -177,6 +183,7 @@ int main(void) {
 
     asm volatile("\n.asciz \"/* Exec Flags */\"" ::);
     DEFINE(AFF_FPU       , AFF_FPU);
+    DEFINE(AFB_68010     , AFB_68010);
 #ifdef __mc68000
     DEFINE(AFF_68080     , AFF_68080);
 #endif

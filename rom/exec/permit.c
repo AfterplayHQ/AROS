@@ -24,10 +24,18 @@
 
     NAME */
 
+#if defined(__mc68000)
+/*
+ * On m68k, Permit() is arch/m68k-all/exec/semaphore_fast.S: it drops the
+ * nesting count and calls this only when a task switch may be due.
+ */
+void Exec_PermitResched(struct ExecBase *SysBase)
+#else
         AROS_LH0(void, Permit,
 
 /*  LOCATION */
         struct ExecBase *, SysBase, 23, Exec)
+#endif
 
 /*  FUNCTION
         This function will reactivate the task dispatcher (*) after a call
@@ -74,7 +82,9 @@
 ******************************************************************************/
 #undef Exec
 {
+#if !defined(__mc68000)
     AROS_LIBFUNC_INIT
+#endif
 
     D(bug("[Exec] Permit()\n"));
 
@@ -82,7 +92,9 @@
      * Task switches are allowed again, if a switch is pending, we
      * should allow it.
      */
+#if !defined(__mc68000)
     TDNESTCOUNT_DEC;
+#endif
 
     D(bug("[Exec] Permit: TDNESTCOUNT = %d\n", TDNESTCOUNT_GET));
 
@@ -103,5 +115,7 @@
         }
     }
 
+#if !defined(__mc68000)
     AROS_LIBFUNC_EXIT
+#endif
 } /* Permit() */

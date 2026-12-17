@@ -20,6 +20,13 @@
 /*    NAME */
         #include <proto/exec.h>
 
+#if defined(__mc68000)
+/*
+ * On m68k, ObtainSemaphore() is arch/m68k-all/exec/semaphore_fast.S: it takes the
+ * common cases itself and calls this for the rest.
+ */
+void Exec_ObtainSemaphoreSlow(struct SignalSemaphore *sigSem, struct ExecBase *SysBase)
+#else
         AROS_LH1(void, ObtainSemaphore,
 
 /*    SYNOPSIS */
@@ -27,6 +34,7 @@
 
 /*    LOCATION */
         struct ExecBase *, SysBase, 94, Exec)
+#endif
 
 /*    FUNCTION
         Obtain an exclusive lock on a semaphore. If the semaphore is already
@@ -54,12 +62,16 @@
 {
 #undef  Exec
 
+#if !defined(__mc68000)
     AROS_LIBFUNC_INIT
+#endif
 
     struct TraceLocation tp = CURRENT_LOCATION("ObtainSemaphore");
     struct Task *ThisTask = GET_THIS_TASK;
 
     InternalObtainSemaphore(sigSem, ThisTask, &tp, SysBase);
 
+#if !defined(__mc68000)
     AROS_LIBFUNC_EXIT
+#endif
 } /* ObtainSemaphore */

@@ -906,10 +906,10 @@ void exec_boot(ULONG *membanks, ULONG *cpupcr)
     PRESERVE_ALL(SysBase, Exec, Enable, LVOEnable);
     PRESERVE_ALL(SysBase, Exec, Forbid, LVOForbid);
 #endif
-    PRESERVE_ALL(SysBase, Exec, Permit, LVOPermit);
-    PRESERVE_ALL(SysBase, Exec, ObtainSemaphore, LVOObtainSemaphore);
-    PRESERVE_ALL(SysBase, Exec, ReleaseSemaphore, LVOReleaseSemaphore);
-    PRESERVE_ALL(SysBase, Exec, ObtainSemaphoreShared, LVOObtainSemaphoreShared);
+    /* Permit(), ObtainSemaphore(), ObtainSemaphoreShared() and
+     * ReleaseSemaphore() preserve all registers themselves
+     * (arch/m68k-all/exec/semaphore_fast.S): they need no wrapper.
+     */
 
     /* Functions that need sign extension */
     EXT_BYTE(SysBase, Exec, SetTaskPri, LVOSetTaskPri);

@@ -23,7 +23,7 @@ FILES=getcc preparecontext \
 
 AFILES=newstackswap stackswap \
        exitintr schedule switch dispatch \
-       wait signal_fast \
+       wait signal_fast semaphore_fast \
        supervisor superstate userstate \
        forbid \
        cacheclearu_ cachecleare_ cachepostdma_ cachepredma_ \

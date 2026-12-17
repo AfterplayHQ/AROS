@@ -22,6 +22,13 @@
 /*  NAME */
         #include <proto/exec.h>
 
+#if defined(__mc68000)
+/*
+ * On m68k, ObtainSemaphoreShared() is arch/m68k-all/exec/semaphore_fast.S: it takes the
+ * common cases itself and calls this for the rest.
+ */
+void Exec_ObtainSemaphoreSharedSlow(struct SignalSemaphore *sigSem, struct ExecBase *SysBase)
+#else
         AROS_LH1(void, ObtainSemaphoreShared,
 
 /*  SYNOPSIS */
@@ -29,6 +36,7 @@
 
 /*  LOCATION */
         struct ExecBase *, SysBase, 113, Exec)
+#endif
 
 /*  FUNCTION
         Get a shared lock on a semaphore. If the lock cannot be obtained
@@ -58,11 +66,15 @@
 {
 #undef Exec
 
+#if !defined(__mc68000)
     AROS_LIBFUNC_INIT
+#endif
 
     struct TraceLocation tp = CURRENT_LOCATION("ObtainSemaphoreShared");
 
     InternalObtainSemaphore(sigSem, NULL, &tp, SysBase);
 
+#if !defined(__mc68000)
     AROS_LIBFUNC_EXIT
+#endif
 } /* ObtainSemaphoreShared */
