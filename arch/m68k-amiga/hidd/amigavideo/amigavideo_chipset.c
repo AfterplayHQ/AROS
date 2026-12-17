@@ -197,6 +197,13 @@ static VOID setcopperscrollbm(struct amigavideo_staticdata *, struct amigabm_dat
 
 VOID setcoppercolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm, UBYTE *palette, BOOL update_copper1)
 {
+    setcoppercolorrange(csd, bm, palette, 0, 0xFFFF, update_copper1);
+}
+
+/* Write colours first .. last (clipped to use_colors) to the copper lists. */
+VOID setcoppercolorrange(struct amigavideo_staticdata *csd, struct amigabm_data *bm, UBYTE *palette,
+                         UWORD first, UWORD last, BOOL update_copper1)
+{
     struct copper2data *c2d = &bm->copld, *c2di = &bm->copsd;
 
     D(bug("[AmigaVideo] %s()\n", __func__));
@@ -216,7 +223,11 @@ VOID setcoppercolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm,
     */
     const BOOL doilace = bm->interlace && c2di->copper2_palette;
 
-    UWORD i;
+    UWORD i, end;
+
+    end = bm->use_colors;
+    if (last < end)
+        end = last + 1;
 
     /*
         Pick the branch that matches how this copper list was actually built,
@@ -227,15 +238,14 @@ VOID setcoppercolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm,
         copper2_palette_aga_lo, which lands in the first page of memory.
     */
     if (csd->aga && csd->aga_enabled && c2d->copper2_palette_aga_lo) {
-        UWORD off = 1;
         D(bug("[AmigaVideo] %s: AGA\n", __func__));
-        for (i = 0; i < bm->use_colors; i++) {
+        for (i = first; i < end; i++) {
             UWORD vallo, valhi;
             UBYTE r = palette[i * 3 + 0];
             UBYTE g = palette[i * 3 + 1];
             UBYTE b = palette[i * 3 + 2];
-            if ((i & 31) == 0)
-                off += 2;
+            /* a BPLCON3 bank select before every 32 colours */
+            UWORD off = 3 + ((i >> 5) << 1);
             valhi = ((r & 0xf0) << 4) | ((g & 0xf0)) | ((b & 0xf0) >> 4);
             vallo = ((r & 0x0f) << 8) | ((g & 0x0f) << 4) | ((b & 0x0f));
             c2d->copper2_palette[i * 2 + off] = valhi;
@@ -247,7 +257,7 @@ VOID setcoppercolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm,
         }
     } else if (bm->res == 2 && !csd->aga) {
         D(bug("[AmigaVideo] %s: ECS\n", __func__));
-        /* ECS "scrambled" superhires */
+        /* ECS "scrambled" superhires: each register mixes two colours */
         for (i = 0; i < bm->use_colors; i++) {
             UBYTE offset = i < 16 ? 0 : 16;
             UBYTE c1 = (i & 3) + offset;
@@ -261,7 +271,7 @@ VOID setcoppercolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm,
         }
         
     } else {
-        for (i = 0; i < bm->use_colors; i++) {
+        for (i = first; i < end; i++) {
             UWORD val = ((palette[i * 3 + 0] >> 4) << 8) | ((palette[i * 3 + 1] >> 4) << 4) | ((palette[i * 3 + 2] >> 4) << 0);
             c2d->copper2_palette[i * 2 + 1] = val;
             if (doilace)
@@ -382,7 +392,8 @@ VOID commitcopperchanges(struct amigavideo_staticdata *csd,
         {
             if (bm->palette_changed)
             {
-                setcoppercolors(csd, bm, bm->palette, topmost);
+                setcoppercolorrange(csd, bm, bm->palette, bm->palette_first,
+                                    bm->palette_last, topmost);
                 bm->palette_changed = FALSE;
             }
 
@@ -1124,8 +1135,19 @@ BOOL setcolors(struct amigavideo_staticdata *csd, struct amigabm_data *bm, struc
      * Late SetRGB*() calls must therefore key off the live palette pointer,
      * not the lifetime of the preliminary list storage.
      */
-    if (bm->copld.copper2_palette && bm->vis)
+    if (bm->copld.copper2_palette && bm->vis && msg->numColors)
+    {
+        /* Widen the pending range: the copper lists differ from
+         * bm->palette only there (every full rebuild writes all colours
+         * and clears palette_changed). */
+        UWORD last = msg->firstColor + msg->numColors - 1;
+
+        if (!bm->palette_changed || msg->firstColor < bm->palette_first)
+            bm->palette_first = msg->firstColor;
+        if (!bm->palette_changed || last > bm->palette_last)
+            bm->palette_last = last;
         bm->palette_changed = TRUE;
+    }
     Enable();
 
     /* A detached bitmap has no live copper reader and can be updated now.

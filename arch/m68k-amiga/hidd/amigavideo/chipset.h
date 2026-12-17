@@ -70,6 +70,7 @@ VOID updatebmbplcon(struct amigavideo_staticdata *, struct amigabm_data *, struc
 VOID setcopperscroll(struct amigavideo_staticdata *, struct amigabm_data *, BOOL);
 VOID commitcopperchanges(struct amigavideo_staticdata *, struct amigabm_data *, BOOL);
 VOID setcoppercolors(struct amigavideo_staticdata *, struct amigabm_data *, UBYTE *, BOOL);
+VOID setcoppercolorrange(struct amigavideo_staticdata *, struct amigabm_data *, UBYTE *, UWORD, UWORD, BOOL);
 
 VOID new_setspritepos(struct amigavideo_staticdata *, WORD, WORD, UBYTE, BOOL, int);
 BOOL new_setsprite(OOP_Class *, OOP_Object *, WORD, WORD, struct pHidd_AmigaGfx_SetSpriteShape *, int);

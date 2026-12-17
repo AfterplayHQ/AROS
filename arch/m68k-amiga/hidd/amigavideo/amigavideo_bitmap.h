@@ -81,6 +81,8 @@ struct amigabm_data
     BOOL                        bitmap_changed;     /* pending copper plane update */
     BOOL                        bitmap_set_in_place;/* MakeVPort rebuild not needed */
     BOOL                        palette_changed;    /* pending copper palette update */
+    UWORD                       palette_first;      /* the pending colours: */
+    UWORD                       palette_last;       /* first .. last */
 };
 
 /* Keep a 16x16 multiply on the 68000 instead of a 32-bit libgcc call.
