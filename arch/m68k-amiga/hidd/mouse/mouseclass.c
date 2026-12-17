@@ -64,11 +64,12 @@ static AROS_INTH1(mouse_vblank, struct mouse_data *, mousedata)
         mousedata->mouse_callback(mousedata->callbackdata, e);
     }
 
-    if ((cia->ciapra & (0x40 << mousedata->port)) == 0)
+    /* the masks are worked out once (New()): this runs every frame */
+    if ((cia->ciapra & mousedata->lmbmask) == 0)
         buttons |= LEFT_BUTTON;
-    if ((potinp & (0x0400 << (mousedata->port * 4))) == 0)
+    if ((potinp & mousedata->rmbmask) == 0)
         buttons |= RIGHT_BUTTON;
-    if ((potinp & (0x0100 << (mousedata->port * 4))) == 0)
+    if ((potinp & mousedata->mmbmask) == 0)
         buttons |= MIDDLE_BUTTON;
     if (buttons != mousedata->buttons) {
         int i;
@@ -163,6 +164,9 @@ OOP_Object * AmigaMouse__Root__New(OOP_Class *cl, OOP_Object *o, struct pRoot_Ne
         MSD(cl)->potgo = PotgoBase;
 
         data->port = 0;
+        data->lmbmask = 0x40 << data->port;
+        data->rmbmask = 0x0400 << (data->port * 4);
+        data->mmbmask = 0x0100 << (data->port * 4);
         potgobits = 0x0f00 << (data->port * 4);
         if (AllocPotBits(potgobits) != potgobits)
             Alert(AT_DeadEnd | AG_NoMemory | AN_Unknown);

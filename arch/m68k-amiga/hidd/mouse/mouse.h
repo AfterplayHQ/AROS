@@ -97,6 +97,9 @@ struct mouse_data
     UWORD buttons;
     UWORD joydat;
     UBYTE port;
+    UBYTE lmbmask;      /* CIA-A PRA bit of the left button */
+    UWORD rmbmask;      /* POTINP bits of the right and middle buttons */
+    UWORD mmbmask;
 };
 
 #define MSD(cl)         (&((struct mousebase *)cl->UserData)->msd)

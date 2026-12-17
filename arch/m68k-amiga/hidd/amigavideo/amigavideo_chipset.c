@@ -172,6 +172,7 @@ VOID new_resetsprite(struct amigavideo_staticdata *csd, int spritenum)
 {
     UWORD *sprite = csd->new_sprite[spritenum];
     new_setnullsprite(csd, spritenum);
+    csd->new_sprite_mask &= ~(1 << spritenum);
     csd->new_sprite[spritenum] = NULL;
     FreeMem(sprite, csd->new_spritedatasize[spritenum]);
     csd->new_sprite_width[spritenum] = csd->new_sprite_height[spritenum] = 0;
@@ -951,6 +952,7 @@ static BOOL setspriteshape(OOP_Class *cl, OOP_Object *o, WORD width, WORD height
             csd->new_sprite[spritenum] = AllocMem(csd->new_spritedatasize[spritenum], MEMF_CHIP | MEMF_CLEAR);
             if (!csd->new_sprite[spritenum])
                 return FALSE;
+            csd->new_sprite_mask |= 1 << spritenum;
             csd->new_sprite_width[spritenum] = width;
             csd->new_sprite_height[spritenum] = height;
             csd->new_sprite_offset_x[spritenum] = xoffset;
@@ -1870,13 +1872,22 @@ static AROS_INTH1(gfx_vblank, struct amigavideo_staticdata*, csd)
         p[1 << csd->fmode_spr] = csd->spritectl;
     }
     
-    for(int i=1; i<8; i++)
+    /* Sprites 1-7: usually none is allocated, so skip the walk then. The
+     * mask bit is set after the pointer and cleared before it, and the
+     * pointer is still checked. */
+    if (csd->new_sprite_mask)
     {
-      if (csd->new_sprite[i]) {
+        UWORD ctl = 1 << csd->fmode_spr;
+
+        for(int i=1; i<8; i++)
+        {
           UWORD *p = csd->new_sprite[i];
-          p[0] = csd->new_spritepos[i];
-          p[1 << csd->fmode_spr] = csd->new_spritectl[i];
-      }
+
+          if (p) {
+              p[0] = csd->new_spritepos[i];
+              p[ctl] = csd->new_spritectl[i];
+          }
+        }
     }
 
     /* Classic applications retain and update their DMA streams directly,

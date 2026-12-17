@@ -171,6 +171,7 @@ struct amigavideo_staticdata
     UWORD                       new_spritepos[8], new_spritectl[8];
     UWORD                       *new_sprite_null[8];
     UWORD                       *new_sprite[8];
+    UBYTE                       new_sprite_mask;    /* bit n: new_sprite[n] allocated */
     WORD                        new_spritex[8], new_spritey[8];
     BYTE                        new_sprite_offset_x[8], new_sprite_offset_y[8];
     BOOL                        spritevisible[8];
