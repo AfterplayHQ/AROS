@@ -89,50 +89,6 @@ void convertunits(struct TimerBase *TimerBase, struct timeval *tr, int unit)
         }
 }
 
-// dst++
-void inc64(struct timeval *dst)
-{
-        dst->tv_micro++;
-        if (dst->tv_micro == 0)
-                dst->tv_secs++;
-}
-// dst += src
-void add64(struct timeval *dst, struct timeval *src)
-{
-        ULONG old = dst->tv_micro;
-        dst->tv_micro += src->tv_micro;
-        if (old > dst->tv_micro)
-                dst->tv_secs++;
-        dst->tv_secs += src->tv_secs;
-}
-// true if tv1 == tv2
-BOOL equ64(struct timeval *tv1, struct timeval *tv2)
-{
-        return tv1->tv_secs == tv2->tv_secs && tv1->tv_micro == tv2->tv_micro;
-}
-// return true if tv1 >= tv2
-BOOL cmp64(struct timeval *tv1, struct timeval *tv2)
-{
-        if (tv1->tv_secs > tv2->tv_secs)
-                return TRUE;
-        if (tv1->tv_secs == tv2->tv_secs && tv1->tv_micro >= tv2->tv_micro)
-                return TRUE;
-        return FALSE;
-}
-// return (larger - smaller) or 0xffffffff if result does not fit in ULONG
-// larger >= smaller
-ULONG sub64(struct timeval *larger, struct timeval *smaller)
-{
-        if (larger->tv_secs == smaller->tv_secs)
-                return larger->tv_micro - smaller->tv_micro;
-        if (larger->tv_secs == smaller->tv_secs + 1) {
-                if (larger->tv_micro > smaller->tv_micro)
-                        return 0xffffffff;
-                return (~smaller->tv_micro) + larger->tv_micro + 1;
-        }
-        return 0xffffffff;
-}
-
 void addmicro(struct TimerBase *TimerBase, struct timeval *tv)
 {
         ULONG old;
