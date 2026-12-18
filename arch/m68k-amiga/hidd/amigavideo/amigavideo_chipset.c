@@ -23,7 +23,10 @@
 #define BPLCONMASKFULL          0xFA55
 #define BPLCONMASK              0x8A55
 
-#define DEFAULT_BORDER_GRAY     0x0AAA
+/* The colour of an empty display (no screen open, e.g. while a disk boots).
+ * AmigaOS and upstream AROS show light gray ($0AAA); black here, so that a
+ * game's boot shows nothing until its own first picture. */
+#define DEFAULT_BORDER_COLOR    0x0000
 
 static const UBYTE fetchunits[] = { 3,3,3,0, 4,3,3,0, 5,4,3,0 };
 static const UBYTE fm_maxplanes[] = { 3,2,1,0, 3,3,2,0, 3,3,3,0 };
@@ -127,7 +130,7 @@ VOID resetcustom(struct amigavideo_staticdata *csd)
         custom->bplcon4 = csd->bplcon4;
     }
     custom->vposw = 0x8000;
-    custom->color[0] = DEFAULT_BORDER_GRAY;
+    custom->color[0] = DEFAULT_BORDER_COLOR;
 }
 
 /* point a sprite's copper1 pointer at p if the sprite is visible, at the
@@ -1347,8 +1350,8 @@ static void updatecopper1frombm(struct amigavideo_staticdata *csd, struct amigab
     }
     else
     {
-        csd->copper1[7] = DEFAULT_BORDER_GRAY;
-        csd->copper1[11] = DEFAULT_BORDER_GRAY;
+        csd->copper1[7] = DEFAULT_BORDER_COLOR;
+        csd->copper1[11] = DEFAULT_BORDER_COLOR;
     }
     if (bm->copld.copper2_fmode)
         csd->copper1[15] = *bm->copld.copper2_fmode;
@@ -1953,9 +1956,9 @@ static const struct copper1ins copper1init[] = {
     { 0x00e0, 0, 0 },                                   // vsync_hblank
     { 0x0100, 0, C1_BPLCON0 },                          // diagstrt
     { 0x0106, (1 << 6), C1_BPLCON3 },                   // default display bplcon3 (ecs sprites)
-    { 0x0180, DEFAULT_BORDER_GRAY, 0 },                 // Pen = 0
+    { 0x0180, DEFAULT_BORDER_COLOR, 0 },                 // Pen = 0
     { 0x0106, (1 << 9) | (1 << 6), C1_BPLCON3 | C1_AGA },   // high bits of the palette entry
-    { 0x0180, DEFAULT_BORDER_GRAY, C1_AGA },            // Pen = 0
+    { 0x0180, DEFAULT_BORDER_COLOR, C1_AGA },            // Pen = 0
     { 0x0106, (1 << 6), C1_BPLCON3 | C1_AGA },          // default display bplcon3 again
     { 0x01fc, 0, C1_ECS },                              // fmode 0
     { 0x008e, (1 << 8) | 0x81, C1_ECS },                // (DIWSTRT) Display window start
