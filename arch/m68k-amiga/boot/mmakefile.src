@@ -186,7 +186,9 @@ KLIBS   :=  graphics layers intuition gadtools icon workbench \
             mathffp \
             setpatch lowlevel
 KDEVS   := cd cd32mpeg ata ramdrive audio
-KHNDLRS := cdrom
+# No cdrom (rom/filesys/CDVDFS): it is based on AmiCDROM, whose licence
+# allows distribution for non-commercial purposes only.
+KHNDLRS :=
 KHIDDS  := bus storage system p96gfx
 KRSRCS  := battclock battmem potgo misc shellcommands workbook wbtag disk
 KHOOKS  := alert
