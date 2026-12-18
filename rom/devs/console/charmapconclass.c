@@ -133,6 +133,14 @@ static VOID charmapcon_add_prop(Class *cl, Object *o)
 
     UWORD height, size_width, size_height;
 
+    /* The scrollback gadgets live in the window's right border: a
+     * borderless window has no place for them. */
+    if ((win->Flags & (WFLG_BORDERLESS | WFLG_BACKDROP)) == WFLG_BORDERLESS)
+    {
+        data->prop = NULL;
+        return;
+    }
+
     /* If the window is a backdrop'ed one, use a simplified BOOPSI propgadget
      * because the next propgadget aspect depends on window activated state */
     if (win->Flags & WFLG_BACKDROP)
