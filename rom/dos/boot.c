@@ -333,7 +333,7 @@ void __dos_Boot(struct DosLibrary *DOSBase, ULONG BootFlags, UBYTE Flags)
 
             /* Inject the banner */
             if (Flags & EBF_SILENTSTART) {
-                if (SetVBuf(cos, NULL, BUF_FULL, sizeof(C)) == 0) {
+                if (SetVBuf(cos, NULL, BUF_FULL, strlen(C) + 1) == 0) {
                     FPuts(cos, C);
                     SetVBuf(cos, NULL, BUF_LINE, -1);
                 }
