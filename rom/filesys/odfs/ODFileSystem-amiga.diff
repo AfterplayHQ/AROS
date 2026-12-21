@@ -1,0 +1,48 @@
+diff --git a/include/odfs/config.h b/include/odfs/config.h
+index 27d652f..15aacd9 100644
+--- a/include/odfs/config.h
++++ b/include/odfs/config.h
+@@ -144,7 +144,9 @@
+ /* ---------- cache sizing defaults ---------- */
+ 
+ #ifdef ODFS_PROFILE_ROM
+-  #define ODFS_BLOCK_CACHE_SIZE     16
++  #ifndef ODFS_BLOCK_CACHE_SIZE
++    #define ODFS_BLOCK_CACHE_SIZE   16
++  #endif
+   #define ODFS_META_CACHE_KIB        0
+ #elif defined(__amigaos4__)
+   /* OS4 machines have memory to spare: 2 MiB of sectors, and a
+diff --git a/platform/amiga/handler.h b/platform/amiga/handler.h
+index 384b018..2b4ab3d 100644
+--- a/platform/amiga/handler.h
++++ b/platform/amiga/handler.h
+@@ -153,7 +153,9 @@ typedef struct handler_global {
+     struct MsgPort      *pf_port;
+     struct IOStdReq     *pf_req;
+     uint8_t             *pf_buf;          /* ODFS_PF_SECTORS DMA-safe sectors */
+-#ifdef __AROS__
++#if defined(ODFS_PF_SECTORS)
++/* set by the build: at least 2 */
++#elif defined(__AROS__)
+ #define ODFS_PF_SECTORS  16
+ #else
+ #define ODFS_PF_SECTORS  2
+diff --git a/platform/amiga/handler_main.c b/platform/amiga/handler_main.c
+index 0e86c00..5b11862 100644
+--- a/platform/amiga/handler_main.c
++++ b/platform/amiga/handler_main.c
+@@ -6327,9 +6327,12 @@ static struct DosPacket *packet_from_message(const struct Message *msg)
+  * Try the larger sequential window first; low-memory systems can retain
+  * the original two-sector allocation. Record its actual size for FreeMem.
+  */
++#ifndef ODFS_BOUNCE_SECTORS
++#define ODFS_BOUNCE_SECTORS 32  /* at least 2: probe_scsi_reads() */
++#endif
+ static int alloc_dma_buffer(handler_global_t *g, ULONG memtype)
+ {
+-    const ULONG bounce_sectors = 32;
++    const ULONG bounce_sectors = ODFS_BOUNCE_SECTORS;
+ 
+     g->pf_capacity = ODFS_PF_SECTORS;
+     for (;;) {

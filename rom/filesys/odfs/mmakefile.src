@@ -2,8 +2,8 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-ODFS_DIR := $(SRCDIR)/$(CURDIR)/source
-include $(ODFS_DIR)/sources.mk
+ODFS_SOURCE := $(SRCDIR)/$(CURDIR)/source
+include $(ODFS_SOURCE)/sources.mk
 
 ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),amiga-m68k)
 # The Kickstart ROM's CD filesystem: ISO 9660 with Rock Ridge and Joliet only
@@ -11,11 +11,19 @@ ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),amiga-m68k)
 # still take up ROM.
 ODFS_SRCS := $(filter-out backends/udf/% backends/hfs/% \
     backends/hfsplus/% backends/cdda/% core/cache_meta.c,$(ODFS_CORE_SRCS))
+# It is built from a patched copy, as the buffer sizes are constants upstream:
+# a CD32 has only 2 MB of RAM. The submodule itself stays as it is.
+ODFS_DIR := $(GENDIR)/$(CURDIR)/patched
+ODFS_FILES_IN := $(ODFS_DIR)/
+ODFS_PATCH := $(SRCDIR)/$(CURDIR)/ODFileSystem-amiga.diff
 ODFS_ENTRY := resident
 ODFS_CONF := ODFileSystem-amiga.conf
-ODFS_DEFINES := -DODFS_PROFILE_ROM
+ODFS_DEFINES := -DODFS_PROFILE_ROM -DODFS_BOUNCE_SECTORS=2 \
+    -DODFS_PF_SECTORS=2 -DODFS_BLOCK_CACHE_SIZE=8
 ODFS_PRIVATE :=
 else
+ODFS_DIR := $(ODFS_SOURCE)
+ODFS_FILES_IN := source/
 ODFS_SRCS := $(ODFS_CORE_SRCS)
 ODFS_ENTRY := source/platform/amiga/aros/start
 ODFS_CONF := ODFileSystem.conf
@@ -23,12 +31,12 @@ ODFS_DEFINES :=
 ODFS_PRIVATE := SysBase
 endif
 
-FILES := $(addprefix source/,$(basename $(ODFS_SRCS))) \
-    source/platform/amiga/handler_main \
-    source/platform/amiga/printf_local \
-    source/platform/amiga/common/freestanding \
-    $(ODFS_ENTRY) \
-    source/platform/amiga/aros/sys_compat
+ODFS_FILES := $(addprefix $(ODFS_FILES_IN),$(basename $(ODFS_SRCS)) \
+    platform/amiga/handler_main \
+    platform/amiga/printf_local \
+    platform/amiga/common/freestanding)
+ODFS_COMPAT := $(ODFS_FILES_IN)platform/amiga/aros/sys_compat
+FILES := $(ODFS_FILES) $(ODFS_ENTRY) $(ODFS_COMPAT)
 
 USER_CPPFLAGS := -DAMIGA -DODFS_AROS_RESIDENT $(ODFS_DEFINES) \
     -DODFS_SERIAL_DEBUG=0 -DODFS_FEATURE_LOG=0 \
@@ -49,6 +57,28 @@ endif
 %build_module mmake=kernel-fs-odfs \
     modname=ODFileSystem modtype=handler conffile=$(ODFS_CONF) \
     files="$(FILES)"
+
+ifneq ($(ODFS_PATCH),)
+# The stamp is older than the copied files, so that these are up to date. Its
+# name appears only when the patch has applied without fuzz.
+$(ODFS_DIR)/.patched : $(ODFS_PATCH) $(shell find $(ODFS_SOURCE)/core \
+        $(ODFS_SOURCE)/backends $(ODFS_SOURCE)/include \
+        $(ODFS_SOURCE)/platform -name '*.[ch]')
+	@$(ECHO) "Patching  $(CURDIR)/source for the ROM..."
+	@$(RM) $(ODFS_DIR)
+	@mkdir -p $(ODFS_DIR)
+	@touch $(ODFS_DIR)/.copied
+	@cp -R $(ODFS_SOURCE)/core $(ODFS_SOURCE)/backends \
+	    $(ODFS_SOURCE)/include $(ODFS_SOURCE)/platform $(ODFS_DIR)
+	@$(RM) $(ODFS_DIR)/platform/amiga/resident.c
+	@patch -s -p1 -F0 -d $(ODFS_DIR) < $(ODFS_PATCH)
+	@mv $(ODFS_DIR)/.copied $@
+
+$(addsuffix .c,$(ODFS_FILES) $(ODFS_COMPAT)) : $(ODFS_DIR)/.patched ;
+
+$(GENDIR)/$(CURDIR)/ODFileSystem/resident.o \
+$(GENDIR)/$(CURDIR)/ODFileSystem/resident.d : | $(ODFS_DIR)/.patched
+endif
 
 # Kernel objects share a link with other modules. Keep this handler's
 # Exec base, freestanding libc and standalone process glue private.

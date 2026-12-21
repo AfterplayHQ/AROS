@@ -22,7 +22,10 @@ own ODFileSystem resident name, without legacy filesystem aliases.
 The exception is amiga-m68k, where it is the CD filesystem of the Kickstart
 ROM: a smaller build (ISO 9660, Rock Ridge and Joliet only) that also
 answers to the CDVD DosType of the ROM's CD drivers
-(ODFileSystem-amiga.conf, resident.c).
+(ODFileSystem-amiga.conf, resident.c). It is compiled from a copy of
+source/ in the build directory with ODFileSystem-amiga.diff applied, which
+lets mmakefile.src set the buffer sizes. The submodule stays unmodified; when
+its revision changes and the patch no longer applies, the build stops.
 
 To try it, build the target above and copy ODF0 to Storage/DOSDrivers.
 Adjust Device and Unit in that file for the drive or image device, then
