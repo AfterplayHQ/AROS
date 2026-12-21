@@ -1262,6 +1262,11 @@ static AROS_INTH1(gfx_blit, struct GfxBase *, GfxBase)
             ciab->ciacrb &= ~0x80;
             ciab->ciatodhi = 0;
             ciab->ciatodmid = w >> 8;
+            /* gfx_beamsync() may have disabled the alarm: drop an old
+             * request and enable it again. The counter stands still until
+             * its low byte is written, so the new alarm cannot be lost. */
+            SetICR(GfxBase->cia, 1 << 2);
+            AbleICR(GfxBase->cia, 0x80 | (1 << 2));
             ciab->ciatodlow = w;
             return 0;
         }
@@ -1300,6 +1305,13 @@ static AROS_INTH1(gfx_beamsync, struct amigavideo_staticdata*, csd)
         /* We only need to trigger blitter interrupt */
         volatile struct Custom *custom = (struct Custom*)0xdff000;
         custom->intreq = INTF_SETCLR | INTF_BLIT;
+    } else {
+        /* Not our alarm. Disable it until the next beam synchronised blit,
+         * as Kickstart 3.1 does: a program that uses the CIA-B alarm from
+         * its own INTB_EXTER server (Arabian Nights) looks for the request
+         * among the resource's pending ones, where a handled request does
+         * not show. */
+        AbleICR(GfxBase->cia, 1 << 2);
     }
 
     return FALSE;
