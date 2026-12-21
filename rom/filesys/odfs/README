@@ -19,6 +19,11 @@ normal build dependencies, boot packages and existing DOSDrivers continue
 to use the existing filesystems. This module registers only CD01 and its
 own ODFileSystem resident name, without legacy filesystem aliases.
 
+The exception is amiga-m68k, where it is the CD filesystem of the Kickstart
+ROM: a smaller build (ISO 9660, Rock Ridge and Joliet only) that also
+answers to the CDVD DosType of the ROM's CD drivers
+(ODFileSystem-amiga.conf, resident.c).
+
 To try it, build the target above and copy ODF0 to Storage/DOSDrivers.
 Adjust Device and Unit in that file for the drive or image device, then
 mount it explicitly. Choose an unused DOS device name and avoid mounting

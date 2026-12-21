@@ -141,9 +141,10 @@ static BOOL cdRegisterVolume(struct cdUnit *unit, const struct DosEnvec *de)
 
         if (devnode)
         {
-            /* CDVDFS peaks below 2 KB while booting Microcosm.  The generic
-             * MakeDosNode() default is 16 KB, all of it scarce chip RAM on
-             * a stock CD32. */
+            /* The generic MakeDosNode() default is 16 KB, all of it scarce
+             * chip RAM on a stock CD32. A filesystem that needs more than
+             * this says so itself (.stacksize in its .conf), which replaces
+             * this value when the node is mounted. */
             devnode->dn_StackSize = 4096;
             AddBootNode(pp[DE_BOOTPRI + 4], ADNF_STARTPROC, devnode, NULL);
             

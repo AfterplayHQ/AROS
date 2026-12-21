@@ -5,14 +5,32 @@ include $(SRCDIR)/config/aros.cfg
 ODFS_DIR := $(SRCDIR)/$(CURDIR)/source
 include $(ODFS_DIR)/sources.mk
 
-FILES := $(addprefix source/,$(basename $(ODFS_CORE_SRCS))) \
+ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),amiga-m68k)
+# The Kickstart ROM's CD filesystem: ISO 9660 with Rock Ridge and Joliet only
+# (ODFS_PROFILE_ROM). The other backends would not be called, but they would
+# still take up ROM.
+ODFS_SRCS := $(filter-out backends/udf/% backends/hfs/% \
+    backends/hfsplus/% backends/cdda/% core/cache_meta.c,$(ODFS_CORE_SRCS))
+ODFS_ENTRY := resident
+ODFS_CONF := ODFileSystem-amiga.conf
+ODFS_DEFINES := -DODFS_PROFILE_ROM
+ODFS_PRIVATE :=
+else
+ODFS_SRCS := $(ODFS_CORE_SRCS)
+ODFS_ENTRY := source/platform/amiga/aros/start
+ODFS_CONF := ODFileSystem.conf
+ODFS_DEFINES :=
+ODFS_PRIVATE := SysBase
+endif
+
+FILES := $(addprefix source/,$(basename $(ODFS_SRCS))) \
     source/platform/amiga/handler_main \
     source/platform/amiga/printf_local \
     source/platform/amiga/common/freestanding \
-    source/platform/amiga/aros/start \
+    $(ODFS_ENTRY) \
     source/platform/amiga/aros/sys_compat
 
-USER_CPPFLAGS := -DAMIGA -DODFS_AROS_RESIDENT \
+USER_CPPFLAGS := -DAMIGA -DODFS_AROS_RESIDENT $(ODFS_DEFINES) \
     -DODFS_SERIAL_DEBUG=0 -DODFS_FEATURE_LOG=0 \
     -DODFS_AMIGA_DATE=\"$(shell date '+%d.%m.%Y')\" \
     -DODFS_GIT_VERSION=\"AROS\" \
@@ -29,13 +47,13 @@ OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
 endif
 
 %build_module mmake=kernel-fs-odfs \
-    modname=ODFileSystem modtype=handler \
+    modname=ODFileSystem modtype=handler conffile=$(ODFS_CONF) \
     files="$(FILES)"
 
 # Kernel objects share a link with other modules. Keep this handler's
 # Exec base, freestanding libc and standalone process glue private.
 $(KOBJSDIR)/ODFileSystem_handler.o: FILTBASES += $(addprefix -L , \
-    SysBase memcpy memmove memset memcmp strlen strcmp strchr strncpy \
+    $(ODFS_PRIVATE) memcpy memmove memset memcmp strlen strcmp strchr strncpy \
     handler_main handler_main_startup version_string)
 
 %common
