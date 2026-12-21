@@ -806,6 +806,8 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
     UWORD consumed;
     UWORD pending;
     int stale = 0;
+    BOOL armed = FALSE;
+    BOOL progress = FALSE;
 
     cu->cu_CDInfo.Status &= ~(CDSTSF_PLAYING | CDSTSF_PAUSED |
         CDSTSF_SEARCH | CDSTSF_DIRECTION);
@@ -852,20 +854,29 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
     }
 
     do {
-        pending = (UWORD)~readw(AKIKO_CDPBX);
-        if (pending == 0) {
+        /* One timeout covers the whole read: starting and aborting one for
+         * every sector costs more than copying the sector. It is started
+         * again only if it runs out while sectors are still coming in. */
+        while ((pending = (UWORD)~readw(AKIKO_CDPBX)) == 0) {
+            if (!armed) {
+                cd32TimeoutStart(cu, CD32_CMD_TIMEOUT_MS);
+                armed = TRUE;
+                progress = FALSE;
+            }
             CD32_IntEnable(cu, AKIKO_CDINT_PBX);
-            cd32TimeoutStart(cu, CD32_CMD_TIMEOUT_MS);
             Wait(SIGF_SINGLE);
-            cd32TimeoutEnd(cu);
             CD32_IntDisable(cu, AKIKO_CDINT_PBX);
-            pending = (UWORD)~readw(AKIKO_CDPBX);
-            if (pending == 0) {
-                err = CDERR_NotSpecified;
-                goto failed;
+            if (CheckIO((struct IORequest *)&cu->cu_CDBase->cb_TimerRequest)) {
+                cd32TimeoutEnd(cu);
+                armed = FALSE;
+                if (!progress && readw(AKIKO_CDPBX) == 0xffff) {
+                    err = CDERR_NotSpecified;
+                    goto failed;
+                }
             }
         }
 
+        progress = TRUE;
         consumed = 0;
         while (pending != 0 && sectors > 0) {
             UWORD mask;
@@ -899,6 +910,9 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
             writew(consumed, AKIKO_CDPBX);
     } while (sectors > 0);
 
+    if (armed)
+        cd32TimeoutEnd(cu);
+
     if (cu->cu_ReadNext == cu->cu_ReadEnd) {
         CD32_Led(cu, FALSE);
         cu->cu_ReadEnd = 0;
@@ -906,6 +920,8 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
     return 0;
 
 failed:
+    if (armed)
+        cd32TimeoutEnd(cu);
     CD32_PauseDrive(cu);
     CD32_Led(cu, FALSE);
     cu->cu_ReadEnd = 0;
@@ -1770,8 +1786,11 @@ static int CD32_InitLib(LIBBASETYPE *cb)
                 priv->cu_CDInfo.SectorSize = 2048;
                 priv->cu_CDInfo.MaxSpeed = 150;
                 priv->cu_CDInfo.PlaySpeed = 75;
+                /* Kickstart starts both at 75. CD_READXL streams video and
+                 * sound at the disc's pace, so a program that does not ask
+                 * for a speed needs that one. Files just load faster. */
                 priv->cu_CDInfo.ReadSpeed = 150;
-                priv->cu_CDInfo.ReadXLSpeed = 150;
+                priv->cu_CDInfo.ReadXLSpeed = 75;
                 priv->cu_CDInfo.AudioPrecision = 1;
 
                 unit = cdAddUnit(cb, &CD32Ops, priv, &CD32Envec);
