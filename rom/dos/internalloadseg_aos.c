@@ -141,11 +141,25 @@ static int read_block_buffered(BPTR file, APTR buffer, ULONG size, SIPTR * funca
     while (size) {
         ULONG tocopy;
         if (srb->avail == 0) {
+            LONG got;
+
+            /* Read a large block straight to its place: one request to the
+               filesystem instead of many, and no copy. The rest of the block
+               and small items still come through the buffer. */
+            if (size >= LOADSEG_HUNK_BUFFER) {
+                got = ilsRead(file, buffer, size);
+                if (got <= 0)
+                    return 1;
+                size -= got;
+                buffer += got;
+                continue;
+            }
+            got = ilsRead(file, srb->buffer, LOADSEG_HUNK_BUFFER);
+            if (got <= 0)
+                return 1;
             srb->offset = 0;
-            srb->avail = ilsRead(file, srb->buffer, LOADSEG_HUNK_BUFFER);
+            srb->avail = got;
         }
-        if (srb->avail == 0)
-            return 1;
         tocopy = srb->avail > size ? size : srb->avail;
         CopyMem(srb->buffer + srb->offset, buffer, tocopy);
         size -= tocopy;
@@ -197,6 +211,17 @@ static int hunk_read(struct HunkReader *hr, APTR buffer, ULONG size)
 /* Read one longword, as stored in the file (big endian) */
 static int hunk_long(struct HunkReader *hr, ULONG *value)
 {
+    struct SRBuffer *srb = hr->srb;
+
+    /* Relocation tables are thousands of these: take them straight from the
+       buffer when they are there. */
+    if (srb && srb->avail >= sizeof(ULONG))
+    {
+        *value = hunk_read_long((UBYTE *)srb->buffer + srb->offset);
+        srb->offset += sizeof(ULONG);
+        srb->avail  -= sizeof(ULONG);
+        return 0;
+    }
     return hunk_read(hr, value, sizeof(ULONG));
 }
 
@@ -251,6 +276,7 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
   }
   srb = &srbbuf;
   srb->buffer = NULL;
+  srb->avail = 0;
   hr.fh = fh;
   hr.funcarray = funcarray;
   hr.srb = srb;
@@ -471,7 +497,7 @@ BPTR InternalLoadSeg_AOS(BPTR fh,
           NOTE_GROUP(lasthunk, lcount, HUNKRELOC_ABS, relcount);
           while (relcount > 0)
           {
-            if (hunk_read(&hr, &offset, sizeof(offset)))
+            if (hunk_long(&hr, &offset))
               goto end;
 
             offset = AROS_BE2LONG(offset);
