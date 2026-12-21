@@ -304,6 +304,11 @@ VOID resetmode(struct amigavideo_staticdata *csd)
     custom->copjmp2 = 0;
 
     resetcustom(csd);
+
+    /* No bitplanes are shown now, but leave their DMA enabled, as Kickstart
+     * does when the last screen closes: programs that go on to install a
+     * copper list of their own expect to find it on. */
+    custom->dmacon = 0x8000 | 0x0100;
 }
 
 static VOID setcopperplanes(struct amigavideo_staticdata *csd, struct amigabm_data *bm,  struct copper2data *c2d, LONG offset, BOOL odd)
