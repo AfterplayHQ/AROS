@@ -805,6 +805,7 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
     LONG track_end;
     UWORD consumed;
     UWORD pending;
+    int stale = 0;
 
     cu->cu_CDInfo.Status &= ~(CDSTSF_PLAYING | CDSTSF_PAUSED |
         CDSTSF_SEARCH | CDSTSF_DIRECTION);
@@ -820,6 +821,7 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
         if (cu->cu_ReadEnd > track_end)
             cu->cu_ReadEnd = track_end;
         cu->cu_ReadNext = sect_start;
+        stale = 16;
 
         cmd[0] = CHCD_MULTI;
         sec2bcdmsf(sect_start, &cmd[1]);
@@ -869,12 +871,20 @@ static LONG CD32_CmdRead(struct CD32Unit *cu, LONG sect_start, LONG sectors,
             UWORD mask;
 
             first = CD32_FirstSectorSlot(cu, pending);
+            mask = (UWORD)(1U << first);
             if (CD32_XLSectorPosition(cu->cu_Data[first].Data) !=
                 cu->cu_ReadNext) {
-                err = CDERR_SeekError;
-                goto failed;
+                /* After a seek, the drive may still deliver sectors of the
+                 * read before it (at most a ring full): drop them. */
+                if (stale-- <= 0) {
+                    err = CDERR_SeekError;
+                    goto failed;
+                }
+                pending &= ~mask;
+                consumed |= mask;
+                continue;
             }
-            mask = (UWORD)(1U << first);
+            stale = 0;
             pending &= ~mask;
             consumed |= mask;
             copy_sector(&cu->cu_Data[first], priv);
