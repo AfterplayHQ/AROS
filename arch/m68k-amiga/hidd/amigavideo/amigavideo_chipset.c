@@ -1200,7 +1200,10 @@ static AROS_INTH1(gfx_blit, struct GfxBase *, GfxBase)
     struct bltnode *bn = NULL;
     UBYTE v;
     UWORD dmaconr;
-    
+
+    /* An interrupt handler clears its own request */
+    custom->intreq = INTF_BLIT;
+
     dmaconr = custom->dmaconr;
     dmaconr = custom->dmaconr;
     if (dmaconr & 0x4000) {

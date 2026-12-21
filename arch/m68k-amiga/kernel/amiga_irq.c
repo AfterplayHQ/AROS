@@ -139,6 +139,21 @@ static inline UWORD custom_r(ULONG reg)
     	    core_Cause(irq, mask); \
     	}
 
+/* The interrupts that Kickstart documents as "handlers" (one owner, set with
+ * SetIntVector()). As there, the handler clears its own request, and may read
+ * INTREQR first to see what raised it (Arabian Nights does, for TBE). While
+ * the vector is still exec's own server chain, the same as the one nobody
+ * can take over (INTEN), nobody else would clear the request: do it here,
+ * before the servers run.
+ */
+#define PAULA_IRQ_HANDLER(irq) \
+    	if ((mask) & (1 << (irq))) { \
+    	    if (SysBase->IntVects[irq].iv_Code == \
+    	        SysBase->IntVects[INTB_INTEN].iv_Code) \
+    	        custom_w(INTREQ, 1 << (irq)); \
+    	    core_Cause(irq, mask); \
+    	}
+
 #define PAULA_IRQ_EXIT()	\
 	/* mask = custom_r(INTENAR) & custom_r(INTREQR) & (irq_mask); */ \
     } while (0); \
@@ -182,8 +197,8 @@ static inline UWORD custom_r(ULONG reg)
             "   .endfunc\n" \
         ); \
 
-/* AOS interrupt handlers will clear INTREQ before executing interrupt code,
- * servers will clear INTREQ after whole server chain has been executed.
+/* Interrupt handlers clear INTREQ themselves (see PAULA_IRQ_HANDLER), for
+ * servers it is cleared after the whole server chain has been executed.
  */
 
 DECLARE_TrapCode(Amiga_Level_1);
@@ -206,10 +221,8 @@ BOOL Amiga_Level_1(VOID)
     /* SOFTINT is cleared by SOFTINT handler, we can't clear it
      * here anymore because SOFTINT handler may call Cause() internally
      */
-    PAULA_IRQ_ACK(INTF_DSKBLK | INTF_TBE);
-
-    PAULA_IRQ_HANDLE(INTB_TBE);
-    PAULA_IRQ_HANDLE(INTB_DSKBLK);
+    PAULA_IRQ_HANDLER(INTB_TBE);
+    PAULA_IRQ_HANDLER(INTB_DSKBLK);
     PAULA_IRQ_HANDLE(INTB_SOFTINT);
 
     PAULA_IRQ_EXIT();
@@ -239,9 +252,9 @@ BOOL Amiga_Level_3(VOID)
     PAULA_IRQ_HANDLE(INTB_COPER);
     PAULA_IRQ_HANDLE(INTB_VERTB);
     
-    PAULA_IRQ_ACK(INTF_COPER | INTF_VERTB | INTF_BLIT);
+    PAULA_IRQ_ACK(INTF_COPER | INTF_VERTB);
 
-    PAULA_IRQ_HANDLE(INTB_BLIT);
+    PAULA_IRQ_HANDLER(INTB_BLIT);
 
     PAULA_IRQ_EXIT();
 }
@@ -255,12 +268,10 @@ BOOL Amiga_Level_4(VOID)
      */
     PAULA_IRQ_CHECK(INTF_AUD0 | INTF_AUD1 | INTF_AUD2 | INTF_AUD3);
 
-    PAULA_IRQ_ACK(INTF_AUD0 | INTF_AUD1 | INTF_AUD2 | INTF_AUD3);
-
-    PAULA_IRQ_HANDLE(INTB_AUD0);
-    PAULA_IRQ_HANDLE(INTB_AUD1);
-    PAULA_IRQ_HANDLE(INTB_AUD2);
-    PAULA_IRQ_HANDLE(INTB_AUD3);
+    PAULA_IRQ_HANDLER(INTB_AUD0);
+    PAULA_IRQ_HANDLER(INTB_AUD1);
+    PAULA_IRQ_HANDLER(INTB_AUD2);
+    PAULA_IRQ_HANDLER(INTB_AUD3);
     
     PAULA_IRQ_EXIT();
 }
@@ -272,10 +283,8 @@ BOOL Amiga_Level_5(VOID)
      */
     PAULA_IRQ_CHECK(INTF_RBF | INTF_DSKSYNC);
 
-    PAULA_IRQ_ACK(INTF_RBF | INTF_DSKSYNC);
-
-    PAULA_IRQ_HANDLE(INTB_RBF);
-    PAULA_IRQ_HANDLE(INTB_DSKSYNC);
+    PAULA_IRQ_HANDLER(INTB_RBF);
+    PAULA_IRQ_HANDLER(INTB_DSKSYNC);
 
     PAULA_IRQ_EXIT();
 }

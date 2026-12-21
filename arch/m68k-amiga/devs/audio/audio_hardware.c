@@ -133,6 +133,11 @@ AROS_INTH1(audio_int, struct AudioInterrupt *, ai)
 {
     AROS_INTFUNC_INIT
 
+    volatile struct Custom *custom = (struct Custom*)0xdff000;
+
+    /* An interrupt handler clears its own request */
+    custom->intreq = 1 << (INTB_AUD0 + ai->ch);
+
     audioirq(ai->ab, ai->ch);
 
     return 0;
