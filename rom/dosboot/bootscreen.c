@@ -15,12 +15,17 @@
 
 #include "bootanim.h"
 
+/* Colours 0-19 (the pointer's included) black, in LoadRGB32() format */
+static const ULONG bootscreen_black[1 + 20 * 3 + 1] = { 20 << 16 };
+
 /*
  * 'quiet' asks for NULL rather than an alert when the display database
  * has nothing to offer. AN_SysScrnType carries AT_DeadEnd, so a caller
  * that can carry on without a screen has to be able to opt out of it.
+ * 'colors' (LoadRGB32() format, or NULL for the default colours) are the
+ * colours that the screen opens with.
  */
-static struct Screen *OpenBootScreenType(struct DOSBootBase *DOSBootBase, BYTE MinDepth, BYTE SquarePixels, BOOL quiet)
+static struct Screen *OpenBootScreenType(struct DOSBootBase *DOSBootBase, BYTE MinDepth, BYTE SquarePixels, BOOL quiet, const ULONG *colors)
 {
     UWORD height;
     ULONG mode;
@@ -70,7 +75,9 @@ static struct Screen *OpenBootScreenType(struct DOSBootBase *DOSBootBase, BYTE M
     {
         struct Screen *scr = OpenScreenTags(NULL, SA_DisplayID, mode, SA_Draggable, FALSE,
                                             SA_Quiet, TRUE, SA_ShowTitle, FALSE,
-                                            SA_Depth, MinDepth, TAG_DONE);
+                                            SA_Depth, MinDepth,
+                                            colors ? SA_Colors32 : TAG_IGNORE, (IPTR)colors,
+                                            TAG_DONE);
 
         if (scr)
             return scr;
@@ -84,7 +91,7 @@ static struct Screen *OpenBootScreenType(struct DOSBootBase *DOSBootBase, BYTE M
 struct Screen *OpenBootScreen(struct DOSBootBase *DOSBootBase)
 {
     /* Boot menu requires basic 4+ color screen */
-    return OpenBootScreenType(DOSBootBase, 2, FALSE, FALSE);
+    return OpenBootScreenType(DOSBootBase, 2, FALSE, FALSE, NULL);
 }
 
 struct Screen *NoBootMediaScreen(struct DOSBootBase *DOSBootBase)
@@ -93,8 +100,10 @@ struct Screen *NoBootMediaScreen(struct DOSBootBase *DOSBootBase)
      * Quiet: dosboot_Init() calls this on every pass of its retry loop,
      * and a machine with no display driver must still keep retrying -
      * the medium it is waiting for may not have enumerated yet.
+     * Black: the animation brings its own colours, and until then the
+     * default ones would show as a grey flash with an arrow.
      */
-    struct Screen *scr = OpenBootScreenType(DOSBootBase, 4, TRUE, TRUE);
+    struct Screen *scr = OpenBootScreenType(DOSBootBase, 4, TRUE, TRUE, bootscreen_black);
 
     if (scr)
     {
@@ -132,6 +141,7 @@ struct Screen *NoBootMediaScreen(struct DOSBootBase *DOSBootBase)
 
         if (!anim_Init(scr, DOSBootBase))
         {
+            SetRGB32(&scr->ViewPort, 1, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF);
             SetAPen(&scr->RastPort, 1);
             Move(&scr->RastPort, 215, 120);
             Text(&scr->RastPort, "No bootable media found...", 26);
