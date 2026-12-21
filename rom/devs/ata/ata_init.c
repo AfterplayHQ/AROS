@@ -302,13 +302,10 @@ static int ata_expunge(struct ataBase *ATABase)
         {
             if (HW_RemoveDriver(ATABase->storageRoot, ataNode->ac_Object))
             {
-                Remove(&ataNode->ac_Node);
-                /* Destroy our singletone */
-                OOP_MethodID disp_msg = OOP_GetMethodID(IID_Root, moRoot_Dispose);
-
-                D(bug("[ATA  ] ata_expunge: destroying controller object\n"));
-                OOP_DoSuperMethod(ataNode->ac_Class, ataNode->ac_Object, &disp_msg);
-                FreeMem(ataNode, sizeof(struct ata_Controller));
+                /* HW_RemoveDriver() has disposed the controller object, and
+                 * ataNode with it (its instance data): ATA__Root__Dispose()
+                 * stopped the daemon and unlinked the node. */
+                D(bug("[ATA  ] ata_expunge: controller object destroyed\n"));
             }
             else
             {
