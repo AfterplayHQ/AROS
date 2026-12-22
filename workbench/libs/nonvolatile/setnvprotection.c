@@ -50,7 +50,8 @@
     
     NOTES
 
-    The only bit that should currently be used in the 'mask' is the DELETE bit.
+    The only bit that may be set in the 'mask' is the DELETE bit. The function
+    fails if there are others.
 
     EXAMPLE
 
@@ -72,6 +73,9 @@
     BOOL result;
 
     if(appName == NULL || itemName == NULL)
+        return FALSE;
+
+    if(mask & ~NVEF_DELETE)
         return FALSE;
 
     if(strpbrk(appName, ":/") != NULL ||

@@ -39,6 +39,8 @@
     
     NOTES
 
+    Both sizes are in units of 10 bytes, rounded down.
+
     EXAMPLE
 
     BUGS
@@ -68,9 +70,9 @@
     /* Try to get the information from the HIDD */
     if(MemInfoNVD(info))
     {
-        /* Round down to nearest 10 bytes */
-        info->nvi_MaxStorage  = (info->nvi_MaxStorage/10)*10;
-        info->nvi_FreeStorage = (info->nvi_FreeStorage/10)*10;
+        /* In units of 10 bytes, as the length given to StoreNV() */
+        info->nvi_MaxStorage  /= 10;
+        info->nvi_FreeStorage /= 10;
     }
     else
     {

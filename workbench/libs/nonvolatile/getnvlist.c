@@ -4,6 +4,7 @@
 
 #include <dos/dosextens.h>
 #include <exec/lists.h>
+#include <libraries/nonvolatile.h>
 #include <proto/exec.h>
 #include <proto/nvdisk.h>
 
@@ -45,6 +46,8 @@
     
     NOTES
 
+    The size of an item is in units of 10 bytes, rounded up.
+
     The protection field should be examined using the field masks NVIF_DELETE
     or by the bit definition NVIB_DELETE as the other bits are reserved for
     system use.
@@ -67,6 +70,7 @@
     struct Process *me = (struct Process *)FindTask(NULL);
     APTR oldReq = me->pr_WindowPtr;
     struct MinList *list;
+    struct NVEntry *entry;
 
     if(appName == NULL)
         return NULL;
@@ -78,6 +82,13 @@
         me->pr_WindowPtr = (APTR)-1;
 
     list = GetNVDItemList(appName);
+
+    /* In units of 10 bytes, as the length given to StoreNV() */
+    if(list != NULL)
+    {
+        ForeachNode(list, entry)
+            entry->nve_Size = (entry->nve_Size + 9)/10;
+    }
 
     if(killRequesters)
         me->pr_WindowPtr = oldReq;
