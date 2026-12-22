@@ -31,7 +31,23 @@
 #define RECORD_END          0xa0
 #define RECORD_TYPE_MASK    0xe0
 #define RECORD_VALUE_MASK   0x1f
+
+/*
+ * The image, as Kickstart 3.1 (CD32) writes it: a header of 24 bytes, then
+ * for each application
+ *   RECORD_APP | name length, name, and its items:
+ *     RECORD_ITEM | name length, age, name,
+ *     RECORD_LENGTH | length >> 8, length & 0xff, data
+ * and RECORD_END after the last one.  The age is 1 for the item used last.
+ * When there is no room, the oldest items make way for a new one, unless they
+ * are protected (RECORD_LOCKED in the age byte).
+ */
 #define RECORD_LOCKED       0x80
+#define RECORD_AGE_MASK     0x7f
+
+#define ITEM_OVERHEAD       4   /* marker, age, length (2) */
+/* What the smallest names and the end marker take from the largest item */
+#define NAMES_OVERHEAD      (1 + 1 + ITEM_OVERHEAD + 1 + 1)
 
 #define NV_NODESIZE (sizeof(struct NVEntry) + 32)
 
@@ -39,7 +55,7 @@ struct AkikoItem
 {
     ULONG app;
     ULONG item;
-    ULONG protection;
+    ULONG age;
     ULONG data;
     ULONG length;
     ULONG end;
@@ -64,16 +80,28 @@ static void i2c_delay(void)
     (void)value;
 }
 
+/*
+ * Both lines are open drain: a line is low while it is an output, and high
+ * (pulled up) while it is an input.  The output latch follows the direction
+ * register.  A real 24C08 does not need that, but emulators that look at the
+ * latch only would see no clock at all if it stayed at 0.  Reading the data
+ * register returns the pins, so the latch is worked out from the direction.
+ */
 static void i2c_drive(UBYTE lines)
 {
-    AKIKO_I2C_LINES = 0;
-    AKIKO_I2C_DIRECTION |= lines;
+    UBYTE direction = AKIKO_I2C_DIRECTION | lines;
+
+    AKIKO_I2C_LINES = ~direction & (I2C_SCL | I2C_SDA);
+    AKIKO_I2C_DIRECTION = direction;
     i2c_delay();
 }
 
 static void i2c_release(UBYTE lines)
 {
-    AKIKO_I2C_DIRECTION &= ~lines;
+    UBYTE direction = AKIKO_I2C_DIRECTION & ~lines;
+
+    AKIKO_I2C_DIRECTION = direction;
+    AKIKO_I2C_LINES = ~direction & (I2C_SCL | I2C_SDA);
     i2c_delay();
 }
 
@@ -266,19 +294,15 @@ static BOOL name_equal(const UBYTE *stored, ULONG length,
 static BOOL parse_item(const UBYTE *image, ULONG app, ULONG item,
     struct AkikoItem *parsed)
 {
-    ULONG appLength = image[app] & RECORD_VALUE_MASK;
     ULONG itemLength = image[item] & RECORD_VALUE_MASK;
-    ULONG lengthMarker;
+    ULONG lengthMarker = item + 2 + itemLength;
 
+    if (lengthMarker + 1 >= EEPROM_SIZE ||
+        (image[lengthMarker] & RECORD_TYPE_MASK) != RECORD_LENGTH)
+        return FALSE;
     parsed->app = app;
     parsed->item = item;
-    parsed->protection = item + 1 + itemLength;
-    lengthMarker = parsed->protection + 1;
-    if (parsed->protection >= EEPROM_SIZE ||
-        lengthMarker + 1 >= EEPROM_SIZE ||
-        (image[lengthMarker] & RECORD_TYPE_MASK) != RECORD_LENGTH ||
-        app + 1 + appLength > item)
-        return FALSE;
+    parsed->age = item + 1;
     parsed->length = ((ULONG)(image[lengthMarker] & RECORD_VALUE_MASK) << 8) |
         image[lengthMarker + 1];
     parsed->data = lengthMarker + 2;
@@ -286,82 +310,130 @@ static BOOL parse_item(const UBYTE *image, ULONG app, ULONG item,
     return parsed->end < EEPROM_SIZE;
 }
 
+/*
+ * Step to the next item.  Start with *pos = EEPROM_RECORD_START, *app = 0.
+ * Returns 1 for an item, 0 at the end marker (at *pos), -1 for a bad image.
+ */
+static int next_item(const UBYTE *image, ULONG *pos, ULONG *app,
+    struct AkikoItem *item)
+{
+    while (*pos < EEPROM_SIZE)
+    {
+        UBYTE marker = image[*pos];
+        ULONG type = marker & RECORD_TYPE_MASK;
+
+        if (marker == RECORD_END)
+            return 0;
+        if (type == RECORD_APP)
+        {
+            *app = *pos;
+            *pos += 1 + (marker & RECORD_VALUE_MASK);
+        }
+        else if (type == RECORD_ITEM && *app != 0)
+        {
+            if (!parse_item(image, *app, *pos, item))
+                return -1;
+            *pos = item->end;
+            return 1;
+        }
+        else
+            return -1;
+    }
+    return -1;
+}
+
+static BOOL is_app(const UBYTE *image, const struct AkikoItem *item,
+    CONST_STRPTR appName)
+{
+    return name_equal(image + item->app + 1,
+        image[item->app] & RECORD_VALUE_MASK, appName);
+}
+
 static BOOL find_item(const UBYTE *image, CONST_STRPTR wantedApp,
     CONST_STRPTR wantedItem, struct AkikoItem *found)
 {
-    ULONG pos = EEPROM_RECORD_START;
-    ULONG app = 0;
-    BOOL appMatches = FALSE;
+    ULONG pos = EEPROM_RECORD_START, app = 0;
 
-    while (pos < EEPROM_SIZE)
+    while (next_item(image, &pos, &app, found) > 0)
     {
-        UBYTE marker = image[pos];
-        ULONG type = marker & RECORD_TYPE_MASK;
-        ULONG length = marker & RECORD_VALUE_MASK;
-
-        if (marker == RECORD_END)
-            return FALSE;
-        if (type == RECORD_APP)
-        {
-            if (pos + 1 + length >= EEPROM_SIZE)
-                return FALSE;
-            app = pos;
-            appMatches = name_equal(image + pos + 1, length, wantedApp);
-            pos += 1 + length;
-        }
-        else if (type == RECORD_ITEM && app != 0)
-        {
-            struct AkikoItem item;
-            if (!parse_item(image, app, pos, &item))
-                return FALSE;
-            if (appMatches && name_equal(image + pos + 1, length, wantedItem))
-            {
-                if (found)
-                    *found = item;
-                return TRUE;
-            }
-            pos = item.end;
-        }
-        else
-            return FALSE;
+        if (is_app(image, found, wantedApp) &&
+            name_equal(image + found->item + 2,
+                image[found->item] & RECORD_VALUE_MASK, wantedItem))
+            return TRUE;
     }
     return FALSE;
 }
 
-static BOOL image_end(const UBYTE *image, ULONG *end)
+/* The end marker, and the end of the application's last item (0: none) */
+static BOOL image_end(const UBYTE *image, CONST_STRPTR appName, ULONG *end,
+    ULONG *appEnd)
 {
-    ULONG pos = EEPROM_RECORD_START;
-    ULONG app = 0;
+    ULONG pos = EEPROM_RECORD_START, app = 0;
+    struct AkikoItem item;
+    int state;
 
-    while (pos < EEPROM_SIZE)
+    *appEnd = 0;
+    while ((state = next_item(image, &pos, &app, &item)) > 0)
     {
-        UBYTE marker = image[pos];
-        ULONG type = marker & RECORD_TYPE_MASK;
-        ULONG length = marker & RECORD_VALUE_MASK;
-
-        if (marker == RECORD_END)
-        {
-            *end = pos;
-            return TRUE;
-        }
-        if (type == RECORD_APP)
-        {
-            if (pos + 1 + length >= EEPROM_SIZE)
-                return FALSE;
-            app = pos;
-            pos += 1 + length;
-        }
-        else if (type == RECORD_ITEM && app != 0)
-        {
-            struct AkikoItem item;
-            if (!parse_item(image, app, pos, &item))
-                return FALSE;
-            pos = item.end;
-        }
-        else
-            return FALSE;
+        if (is_app(image, &item, appName))
+            *appEnd = item.end;
     }
-    return FALSE;
+    *end = pos;
+    return state == 0;
+}
+
+/* Take an item out, and its application with its last item */
+static void remove_item(UBYTE *image, const struct AkikoItem *item)
+{
+    ULONG start = item->item;
+    ULONG next = image[item->end] & RECORD_TYPE_MASK;
+
+    if (start == item->app + 1 + (image[item->app] & RECORD_VALUE_MASK) &&
+        next != RECORD_ITEM)
+        start = item->app;
+    memmove(image + start, image + item->end, EEPROM_SIZE - item->end);
+}
+
+/* Remove the oldest item that is not protected, but not the one at 'keep' */
+static BOOL remove_oldest(UBYTE *image, ULONG keep)
+{
+    ULONG pos = EEPROM_RECORD_START, app = 0;
+    struct AkikoItem item, oldest;
+    int age = -1;
+
+    while (next_item(image, &pos, &app, &item) > 0)
+    {
+        UBYTE value = image[item.age];
+
+        if (item.item != keep && !(value & RECORD_LOCKED) &&
+            (int)(value & RECORD_AGE_MASK) > age)
+        {
+            age = value & RECORD_AGE_MASK;
+            oldest = item;
+        }
+    }
+    if (age < 0)
+        return FALSE;
+    remove_item(image, &oldest);
+    return TRUE;
+}
+
+/* Make an item the one used last: what was used since then gets older */
+static void touch_item(UBYTE *image, const struct AkikoItem *used)
+{
+    ULONG pos = EEPROM_RECORD_START, app = 0;
+    UBYTE usedAge = image[used->age] & RECORD_AGE_MASK;
+    struct AkikoItem item;
+
+    while (next_item(image, &pos, &app, &item) > 0)
+    {
+        UBYTE age = image[item.age] & RECORD_AGE_MASK;
+
+        if (item.item != used->item && age < RECORD_AGE_MASK &&
+            (usedAge == 0 || age < usedAge))
+            image[item.age]++;
+    }
+    image[used->age] = (image[used->age] & RECORD_LOCKED) | 1;
 }
 
 static UBYTE *load_images(UBYTE **oldImage)
@@ -410,22 +482,26 @@ void NVDisk_ArchExpunge(struct NVDBase *base)
 APTR NVDisk_ArchRead(struct NVDBase *base, CONST_STRPTR appName,
     CONST_STRPTR itemName)
 {
-    UBYTE *image = AllocVec(EEPROM_SIZE, MEMF_ANY);
+    UBYTE *oldImage;
+    UBYTE *image;
     APTR result = NULL;
     struct AkikoItem item;
 
-    if (!image)
-        return NULL;
     ObtainSemaphore(akiko_lock(base));
-    if (eeprom_read(image) && image_valid(image) &&
-        find_item(image, appName, itemName, &item))
+    image = load_images(&oldImage);
+    if (image && find_item(image, appName, itemName, &item))
     {
         result = AllocVec(item.length, MEMF_ANY);
         if (result)
+        {
             CopyMem(image + item.data, result, item.length);
+            touch_item(image, &item);
+            eeprom_write_changed(oldImage, image);
+        }
     }
+    if (image)
+        FreeVec(oldImage);
     ReleaseSemaphore(akiko_lock(base));
-    FreeVec(image);
     return result;
 }
 
@@ -435,50 +511,69 @@ LONG NVDisk_ArchWrite(struct NVDBase *base, CONST_STRPTR appName,
     UBYTE *oldImage;
     UBYTE *image;
     struct AkikoItem item;
-    ULONG end, appLength = strlen(appName), itemLength = strlen(itemName);
-    ULONG needed;
-    BOOL reuseApp = FALSE;
+    ULONG end, appEnd, appLength = strlen(appName);
+    ULONG itemLength = strlen(itemName);
     LONG result = NVERR_FAIL;
 
-    if (appLength > 31 || itemLength > 31 || length > 0x1fff)
+    if (appLength > 31 || itemLength > 31)
         return NVERR_BADNAME;
+    if (length > EEPROM_SIZE)
+        return NVERR_FAIL;
 
     ObtainSemaphore(akiko_lock(base));
     image = load_images(&oldImage);
     if (!image)
         goto out;
 
-    if (find_item(image, appName, itemName, &item))
+    for (;;)
     {
-        if (image[item.protection] & RECORD_LOCKED)
-        {
-            result = NVERR_WRITEPROT;
-            goto free;
-        }
-        reuseApp = image[item.end] == RECORD_END;
-        memmove(image + item.item, image + item.end,
-            EEPROM_SIZE - item.end);
-    }
-    needed = (reuseApp ? 0 : 1 + appLength) +
-        1 + itemLength + 1 + 2 + length + 1;
-    if (!image_end(image, &end) || end + needed > EEPROM_SIZE)
-        goto free;
+        BOOL found = find_item(image, appName, itemName, &item);
+        ULONG newEnd;
 
-    if (!reuseApp)
-    {
-        image[end++] = RECORD_APP | appLength;
-        CopyMem(appName, image + end, appLength);
-        end += appLength;
+        if (!image_end(image, appName, &end, &appEnd))
+            goto free;
+        if (found)
+            newEnd = end - item.length + length;
+        else
+            newEnd = end + (appEnd ? 0 : 1 + appLength) +
+                ITEM_OVERHEAD + itemLength + length;
+        if (newEnd < EEPROM_SIZE)
+        {
+            if (!found)
+            {
+                ULONG pos = appEnd ? appEnd : end;
+                ULONG size = newEnd - end - length;
+
+                /* A new item without data: after the application's others,
+                 * or with its application at the end */
+                memmove(image + pos + size, image + pos, end + 1 - pos);
+                end += size;
+                if (!appEnd)
+                {
+                    image[pos++] = RECORD_APP | appLength;
+                    CopyMem(appName, image + pos, appLength);
+                    pos += appLength;
+                }
+                image[pos++] = RECORD_ITEM | itemLength;
+                image[pos++] = 0;
+                CopyMem(itemName, image + pos, itemLength);
+                pos += itemLength;
+                image[pos++] = RECORD_LENGTH;
+                image[pos++] = 0;
+                if (!find_item(image, appName, itemName, &item))
+                    goto free;
+            }
+            break;
+        }
+        if (!remove_oldest(image, found ? item.item : 0))
+            goto free;
     }
-    image[end++] = RECORD_ITEM | itemLength;
-    CopyMem(itemName, image + end, itemLength);
-    end += itemLength;
-    image[end++] = 0;
-    image[end++] = RECORD_LENGTH | ((length >> 8) & RECORD_VALUE_MASK);
-    image[end++] = length;
-    CopyMem(data, image + end, length);
-    end += length;
-    image[end] = RECORD_END;
+
+    memmove(image + item.data + length, image + item.end, end + 1 - item.end);
+    image[item.data - 2] = RECORD_LENGTH | (length >> 8);
+    image[item.data - 1] = length;
+    CopyMem(data, image + item.data, length);
+    touch_item(image, &item);
 
     result = eeprom_write_changed(oldImage, image) ? 0 : NVERR_FATAL;
 free:
@@ -499,10 +594,9 @@ BOOL NVDisk_ArchDelete(struct NVDBase *base, CONST_STRPTR appName,
     ObtainSemaphore(akiko_lock(base));
     image = load_images(&oldImage);
     if (image && find_item(image, appName, itemName, &item) &&
-        !(image[item.protection] & RECORD_LOCKED))
+        !(image[item.age] & RECORD_LOCKED))
     {
-        memmove(image + item.item, image + item.end,
-            EEPROM_SIZE - item.end);
+        remove_item(image, &item);
         result = eeprom_write_changed(oldImage, image);
     }
     if (image)
@@ -513,27 +607,35 @@ BOOL NVDisk_ArchDelete(struct NVDBase *base, CONST_STRPTR appName,
 
 BOOL NVDisk_ArchInfo(struct NVDBase *base, struct NVInfo *info)
 {
-    UBYTE *image = AllocVec(EEPROM_SIZE, MEMF_ANY);
-    ULONG end;
-    BOOL result = FALSE;
+    UBYTE *oldImage;
+    UBYTE *image;
+    ULONG pos = EEPROM_RECORD_START, app = 0, countedApp = 0;
+    struct AkikoItem item;
 
+    ObtainSemaphore(akiko_lock(base));
+    image = load_images(&oldImage);
+    ReleaseSemaphore(akiko_lock(base));
     if (!image)
         return FALSE;
-    ObtainSemaphore(akiko_lock(base));
-    if (eeprom_read(image))
+
+    info->nvi_MaxStorage = EEPROM_SIZE - EEPROM_RECORD_START;
+    info->nvi_FreeStorage = info->nvi_MaxStorage - NAMES_OVERHEAD;
+    /* All that is not protected makes way for a new item */
+    while (next_item(image, &pos, &app, &item) > 0)
     {
-        if (!image_valid(image))
-            image_init(image);
-        if (image_end(image, &end))
-        {
-            info->nvi_MaxStorage = EEPROM_SIZE - EEPROM_RECORD_START;
-            info->nvi_FreeStorage = EEPROM_SIZE - end - 1;
-            result = TRUE;
-        }
+        ULONG used = item.end - item.item;
+
+        if (!(image[item.age] & RECORD_LOCKED))
+            continue;
+        if (countedApp != item.app)
+            used += 1 + (image[item.app] & RECORD_VALUE_MASK);
+        countedApp = item.app;
+        if (used > info->nvi_FreeStorage)
+            used = info->nvi_FreeStorage;
+        info->nvi_FreeStorage -= used;
     }
-    ReleaseSemaphore(akiko_lock(base));
-    FreeVec(image);
-    return result;
+    FreeVec(oldImage);
+    return TRUE;
 }
 
 BOOL NVDisk_ArchProtect(struct NVDBase *base, CONST_STRPTR appName,
@@ -548,10 +650,7 @@ BOOL NVDisk_ArchProtect(struct NVDBase *base, CONST_STRPTR appName,
     image = load_images(&oldImage);
     if (image && find_item(image, appName, itemName, &item))
     {
-        if (mask & NVEF_DELETE)
-            image[item.protection] |= RECORD_LOCKED;
-        else
-            image[item.protection] &= ~RECORD_LOCKED;
+        image[item.age] = (mask & NVEF_DELETE) ? RECORD_LOCKED : 0;
         result = eeprom_write_changed(oldImage, image);
     }
     if (image)
@@ -562,83 +661,47 @@ BOOL NVDisk_ArchProtect(struct NVDBase *base, CONST_STRPTR appName,
 
 struct MinList *NVDisk_ArchList(struct NVDBase *base, CONST_STRPTR appName)
 {
-    UBYTE *image = AllocVec(EEPROM_SIZE, MEMF_ANY);
-    struct MinList *result = NULL;
-    ULONG pos = EEPROM_RECORD_START, app = 0, count = 0, offset;
-    BOOL appMatches = FALSE;
+    UBYTE *oldImage;
+    UBYTE *image;
+    struct MinList *result;
+    struct NVEntry *entry;
+    struct AkikoItem item;
+    ULONG pos = EEPROM_RECORD_START, app = 0, count = 0;
 
+    ObtainSemaphore(akiko_lock(base));
+    image = load_images(&oldImage);
+    ReleaseSemaphore(akiko_lock(base));
     if (!image)
         return NULL;
-    ObtainSemaphore(akiko_lock(base));
-    if (!eeprom_read(image) || !image_valid(image))
-        goto out;
 
-    while (pos < EEPROM_SIZE && image[pos] != RECORD_END)
+    while (next_item(image, &pos, &app, &item) > 0)
     {
-        ULONG type = image[pos] & RECORD_TYPE_MASK;
-        ULONG length = image[pos] & RECORD_VALUE_MASK;
-        if (type == RECORD_APP)
-        {
-            app = pos;
-            appMatches = name_equal(image + pos + 1, length, appName);
-            pos += 1 + length;
-        }
-        else if (type == RECORD_ITEM && app)
-        {
-            struct AkikoItem item;
-            if (!parse_item(image, app, pos, &item))
-                goto out;
-            if (appMatches)
-                count++;
-            pos = item.end;
-        }
-        else
-            goto out;
+        if (is_app(image, &item, appName))
+            count++;
     }
 
+    /* An application without items gets an empty list */
     result = AllocVec(sizeof(*result) + count * NV_NODESIZE, MEMF_CLEAR);
-    if (!result)
-        goto out;
-    NEWLIST((struct List *)result);
-    pos = EEPROM_RECORD_START;
-    app = 0;
-    appMatches = FALSE;
-    offset = sizeof(*result);
-    while (pos < EEPROM_SIZE && image[pos] != RECORD_END)
+    if (result)
     {
-        ULONG type = image[pos] & RECORD_TYPE_MASK;
-        ULONG length = image[pos] & RECORD_VALUE_MASK;
-        if (type == RECORD_APP)
+        NEWLIST((struct List *)result);
+        entry = (struct NVEntry *)(result + 1);
+        pos = EEPROM_RECORD_START;
+        app = 0;
+        while (next_item(image, &pos, &app, &item) > 0)
         {
-            app = pos;
-            appMatches = name_equal(image + pos + 1, length, appName);
-            pos += 1 + length;
-        }
-        else
-        {
-            struct AkikoItem item;
-            if (!parse_item(image, app, pos, &item))
-                break;
-            if (appMatches)
-            {
-                struct NVEntry *entry =
-                    (struct NVEntry *)((UBYTE *)result + offset);
-                ULONG nameLength = image[pos] & RECORD_VALUE_MASK;
-                entry->nve_Name = (STRPTR)entry + sizeof(*entry);
-                CopyMem(image + pos + 1, entry->nve_Name, nameLength);
-                entry->nve_Name[nameLength] = 0;
-                entry->nve_Size = item.length;
-                entry->nve_Protection =
-                    (image[item.protection] & RECORD_LOCKED) ?
-                    NVEF_DELETE : 0;
-                AddTail((struct List *)result, (struct Node *)entry);
-                offset += NV_NODESIZE;
-            }
-            pos = item.end;
+            if (!is_app(image, &item, appName))
+                continue;
+            entry->nve_Name = (STRPTR)(entry + 1);
+            CopyMem(image + item.item + 2, entry->nve_Name,
+                image[item.item] & RECORD_VALUE_MASK);
+            entry->nve_Size = item.length;
+            entry->nve_Protection =
+                (image[item.age] & RECORD_LOCKED) ? NVEF_DELETE : 0;
+            AddTail((struct List *)result, (struct Node *)entry);
+            entry = (struct NVEntry *)((UBYTE *)entry + NV_NODESIZE);
         }
     }
-out:
-    ReleaseSemaphore(akiko_lock(base));
-    FreeVec(image);
+    FreeVec(oldImage);
     return result;
 }
