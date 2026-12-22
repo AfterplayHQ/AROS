@@ -248,8 +248,26 @@ VOID AmigaVideoBM__Root__Set(OOP_Class *cl, OOP_Object *o, struct pRoot_Set *msg
        bitplane offset in setcopperscroll(). Keep at least one line in view. */
     if (newyoffset <= -data->height)
         newyoffset = -(data->height - 1);
-    if (newyoffset >= data->height)
-        newyoffset = data->height - 1;
+
+    /*
+     * Downwards the limit is the height of the display mode, or that of the
+     * screen if it is taller, as on Kickstart 3.1: a screen that is shorter
+     * than the display may sit at the bottom of it.
+     */
+    if (newyoffset > 0)
+    {
+        ULONG monitor = data->modeid & MONITOR_ID_MASK;
+        LONG lines = REZ_Y_MIN;
+
+        if ((monitor == PAL_MONITOR_ID) ||
+            ((monitor != NTSC_MONITOR_ID) && csd->palmode))
+            lines += REZ_PAL_LINES;
+        lines <<= data->interlace;
+        if (lines < data->height)
+            lines = data->height;
+        if (newyoffset >= lines)
+            newyoffset = lines - 1;
+    }
 
     /*
      * An OCS display fragment cannot cross the 8-bit vertical-counter
