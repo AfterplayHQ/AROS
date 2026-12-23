@@ -62,9 +62,26 @@ static BOOL isFastATA(struct ata_ProbedBus *ddata)
     return FALSE;
 }
 
+/* Do the drive's registers keep what is written to them? */
+static BOOL regs_check(volatile UBYTE *port)
+{
+    BOOL ok;
+
+    Disable();
+    port[ata_Count * 4] = 0x55;
+    port[ata_LBALow * 4] = 0xaa;
+    ok = port[ata_Count * 4] == 0x55 && port[ata_LBALow * 4] == 0xaa;
+    port[ata_Count * 4] = 0xaa;
+    port[ata_LBALow * 4] = 0x55;
+    ok = ok && port[ata_Count * 4] == 0xaa && port[ata_LBALow * 4] == 0x55;
+    Enable();
+    return ok;
+}
+
 static UBYTE *getport(struct ata_ProbedBus *ddata)
 {
     volatile struct Custom *custom = (struct Custom*)0xdff000;
+    BOOL akiko = *(volatile UWORD *)AKIKO_ID == AKIKO_ID_MAGIC;
     UBYTE id, status1, status2;
     volatile UBYTE *port, *altport;
     struct GfxBase *gfx;
@@ -80,7 +97,7 @@ static UBYTE *getport(struct ata_ProbedBus *ddata)
         /* A CD32 is AGA too but has no A4000 IDE: probing that unmapped
          * space reads floating bus values that can fake a controller. */
         // AGA does not have custom mirror here but lets make sure..
-        if (*(volatile UWORD *)AKIKO_ID != AKIKO_ID_MAGIC &&
+        if (!akiko &&
             !custom_check((APTR)0xdd4000) && (custom->vposr & 0x7f00) >= 0x2200) {
             port = (UBYTE*)GAYLE_BASE_4000;
             ddata->a4000 = TRUE;
@@ -144,6 +161,15 @@ static UBYTE *getport(struct ata_ProbedBus *ddata)
         || ((status1 | status2) & (ATAF_ERROR | ATAF_DATAREQ)))
     {
         D(bug("[ATA:Gayle] No Devices detected\n");)
+        return NULL;
+    }
+    /* A CD32 answers with a Gayle ID, but has no IDE port unless an
+     * expansion adds one: the unmapped space can read as an idle drive.
+     * A controller that is not there would cost a daemon that wakes up
+     * every second, and its timer interrupts, for good. */
+    if (akiko && !((status1 | status2) & ATAF_BUSY) && !regs_check(port))
+    {
+        D(bug("[ATA:Gayle] CD32 without IDE\n");)
         return NULL;
     }
     if (ddata->doubler) {

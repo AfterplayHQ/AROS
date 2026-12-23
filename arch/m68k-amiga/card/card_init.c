@@ -15,6 +15,9 @@
 AROS_INTP(card_level2);
 AROS_INTP(card_level6);
 
+#define AKIKO_ID_ADDR       (*(volatile UWORD *)0x00b80002)
+#define AKIKO_ID_MAGIC      0xcafe
+
 void CardTask(struct Task *parent, struct CardResource *CardResource);
 
 static BOOL addpcmciaram(struct CardResource *CardResource, struct CardHandle *ch, struct DeviceTData *dtd)
@@ -92,6 +95,10 @@ static int Cardres_Init(struct CardResource *CardResource)
     
     /* No Gayle = No PCMCIA slot */
     if (!gayle)
+        return FALSE;
+
+    /* A CD32 answers with a Gayle ID, but has no PCMCIA slot */
+    if (AKIKO_ID_ADDR == AKIKO_ID_MAGIC)
         return FALSE;
     
     /* Address space conflict? */
