@@ -278,11 +278,14 @@ static VOID CD32_ProcessXL(struct CD32Unit *cu)
         CD32_IntEnable(cu, AKIKO_CDINT_PBX);
 }
 
+static BOOL CD32_HandleInterrupt(struct CD32Unit *cu, ULONG status);
+
+/* Every CIA-A interrupt comes here too, and all lower interrupt levels wait
+ * for it: the common way out is kept short, the work is elsewhere.
+ */
 static AROS_INTH1(CD32_Interrupt, struct CD32Unit *, cu)
 {
     ULONG status;
-    UBYTE rxtail;
-    BOOL claimed = FALSE;
 
     AROS_INTFUNC_INIT
 
@@ -298,6 +301,16 @@ static AROS_INTH1(CD32_Interrupt, struct CD32Unit *, cu)
     status = readl(AKIKO_CDINTREQ) & cu->cu_IntEnable;
     if (!status)
         return FALSE;
+
+    return CD32_HandleInterrupt(cu, status);
+
+    AROS_INTFUNC_EXIT
+}
+
+static BOOL __attribute__((noinline)) CD32_HandleInterrupt(struct CD32Unit *cu, ULONG status)
+{
+    UBYTE rxtail;
+    BOOL claimed = FALSE;
 
     if (status & AKIKO_CDINT_TXDMA) {
         CD32_IntDisable(cu, AKIKO_CDINT_TXDMA);
@@ -369,8 +382,6 @@ static AROS_INTH1(CD32_Interrupt, struct CD32Unit *, cu)
     }
 
     return claimed;
-
-    AROS_INTFUNC_EXIT
 }
 
 static VOID CD32_UpdateTOC(struct CD32Unit *cu)
